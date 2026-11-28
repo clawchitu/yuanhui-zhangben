@@ -6,7 +6,7 @@ import { Remap, resolveProductId } from "../sync/aliases.ts";
 import type { StoreTx } from "../sync/lock.ts";
 import type { Outcome } from "../sync/catalog.ts";
 import { opening } from "./cost.ts";
-import { createLot } from "./lots.ts";
+import { createLot, deductLots, openLotQty } from "./lots.ts";
 import { bad, checkExpiry, entryFree, guarded, loadProduct, missingSales, staleOf, stateOf, writeStep, type LedgerContext } from "./apply.ts";
 
 interface ReviewCompletePayload {
@@ -39,7 +39,18 @@ export async function applyReviewComplete(tx: StoreTx, ctx: LedgerContext, p: Re
       .where("store_id", "=", tx.storeId)
       .where("id", "=", prod.id)
       .execute();
-    // 补全是一次期初：管保质期的商品生成一个批次，到期日取 payload 的 expiry_date（没带为空）；保质期设置以这次带的为准
-    await createLot(tx, { ...prod, track_expiry: p.track_expiry ?? prod.track_expiry }, p.entry_id, p.counted_qty, p.expiry_date ?? null);
+    // 保质期设置以这次带的为准；到期日取 payload 的 expiry_date（没带为空）
+    const lotProd = { ...prod, track_expiry: p.track_expiry ?? prod.track_expiry };
+    // 待确认补全是一次期初：管保质期的商品按数到的数生成一个批次（§5.4、§14 S06-3）
+    if (prod.needs_review) {
+      await createLot(tx, lotProd, p.entry_id, p.counted_qty, p.expiry_date ?? null);
+      return;
+    }
+    // 不是待确认的（「改商品」补进价，负责人定的方案 A）：批次只对齐到数到的数，不重复建——
+    // 差额 = counted_qty − 未关闭批次 qty_left 之和；> 0 建一个差额的批次；< 0 和盘亏同一条规则按到期日扣批次（deductLots）
+    if (!lotProd.track_expiry) return;
+    const d = p.counted_qty - (await openLotQty(tx, prod.id));
+    if (d > 0) await createLot(tx, lotProd, p.entry_id, d, p.expiry_date ?? null);
+    else await deductLots(tx, prod.id, p.entry_id, -d);
   });
 }

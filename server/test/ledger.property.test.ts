@@ -485,6 +485,7 @@ async function assertLate(storeId: string) {
  * L1 qty_left ≥ 0、qty_in ≥ 0。
  * L2 来源流水存在、同一商品、不是冲销行，类型是进货 / 期初（没填进价的期初可能记成 count）。
  * L3 lot_moves：流水存在、同一商品。数量 > 0 的（扣批次）是原始的卖出或盘亏（count 且 qty_delta < 0），一条流水扣的合计 ≤ 它的数量；
+ *    或补进价（非待确认商品的 product_review_complete）的 opening：它按批次和数到的数的差额扣，不受流水数量约束；
  *    数量 < 0 的（加批次，§14 T6）是原始的盘盈（count 且 qty_delta > 0）或卖出的冲销行，一条流水只加一个批次、加的数 ≤ 它的数量。
  * L4 handle_ver = 对这个批次 applied 的 expiry_dispose + lot_snooze 个数（普通卖出、撤销重开都不改它）。
  * L5 关闭原因：voided ⇔ 来源流水已撤销且关闭时还没被处理；disposed ⇒ 最近一次处理（payload.handle_ver 最大的那个 applied expiry_dispose）
@@ -509,7 +510,8 @@ async function assertLots(storeId: string) {
     expect(m.qty, "L3：lot_moves 数量 ≠ 0").not.toBe(0);
     expect(e && l && e.product_id === l.product_id, `L3：lot_move ${m.entry_id} → ${m.lot_id} 的流水或批次不对`).toBe(true);
     if (m.qty > 0) {
-      expect(e!.reverses_entry_id === null && (e!.type === "sale" || (e!.type === "count" && e!.qty_delta < 0)), `L3：扣批次的不是原始卖出 / 盘亏（${e!.type}）`).toBe(true);
+      expect(e!.reverses_entry_id === null && (e!.type === "sale" || e!.type === "opening" || (e!.type === "count" && e!.qty_delta < 0)), `L3：扣批次的不是原始卖出 / 盘亏 / 补进价（${e!.type}）`).toBe(true);
+      if (e!.type === "opening") continue;
       movedBy.set(m.entry_id, (movedBy.get(m.entry_id) ?? 0) + m.qty);
     } else {
       const gain = e!.reverses_entry_id === null && e!.type === "count" && e!.qty_delta > 0;
