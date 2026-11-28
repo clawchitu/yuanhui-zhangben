@@ -23,6 +23,11 @@ struct StockInView: View {
     /// S22d：商品卡上点了商品图，换图的页
     @State private var replaceImage = false
     @State private var fedFixture = false
+    /// 商品卡态要露全的高度：顶栏、商品卡 +「进了几箱」+ 进价、钉在下面的蓝卡 +「确认入库」（黄总 11/28：蓝卡被按钮挡住半截，
+    /// 进价也露不全）。取景框按 `ScanLayout.minTop` 往下沉、收矮（最矮 72pt）给它们让地方，和卖出页同一套
+    @State private var modeBarHeight: CGFloat = 0
+    @State private var cardEssentialHeight: CGFloat = 0
+    @State private var cardBottomHeight: CGFloat = 0
     private let fixture: SellFixture
 
     init(db: LocalDB, clock: @escaping () -> Date, fixture: SellFixture) {
@@ -42,9 +47,14 @@ struct StockInView: View {
     var body: some View {
         GeometryReader { geo in
             // 商品卡在的时候取景框压暗、不识别，收小到屏高 16%（连同按钮沉到底部），给上面的卡片多留地方
-            let layout = ScanLayout(size: geo.size, insets: geo.safeAreaInsets, compact: holding || typeSize.isAccessibilitySize)
+            let cardTop = holding && model.active == nil ? modeBarHeight + cardEssentialHeight + cardBottomHeight : 0
+            let layout = ScanLayout(size: geo.size, insets: geo.safeAreaInsets, compact: holding || typeSize.isAccessibilitySize,
+                                    minTop: cardTop.rounded(.up))
+            // 取景框收到最矮还放不下（大字、屏幕矮）：相机区整个收起，和辅助字号一样；扫码枪照常换商品，「重新扫」回来
+            let collapsed = cameraCollapsed || (cardTop > 0 && cardTop > geo.size.height - layout.bandHeight)
             VStack(spacing: 0) {
                 ModeBar(title: "进货", mode: .stock, pendingCount: app.figures.pendingCount, onBack: { dismiss() })
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { modeBarHeight = $0 }
                 if model.conversion == nil {
                     emptyHint.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if model.active == nil {
@@ -52,12 +62,12 @@ struct StockInView: View {
                 } else {
                     form
                 }
-                CameraStrip(hub: hub, permission: permission, paused: covered || cameraCollapsed, torchOn: torchOn,
+                CameraStrip(hub: hub, permission: permission, paused: covered || collapsed, torchOn: torchOn,
                             layout: layout, holding: holding, onTorch: toggleTorch, onManual: { showManual = true })
-                    .frame(height: cameraCollapsed ? 0 : nil, alignment: .top)
-                    .opacity(cameraCollapsed ? 0 : 1)
-                    .accessibilityHidden(cameraCollapsed)
-                    .allowsHitTesting(!cameraCollapsed)
+                    .frame(height: collapsed ? 0 : nil, alignment: .top)
+                    .opacity(collapsed ? 0 : 1)
+                    .accessibilityHidden(collapsed)
+                    .allowsHitTesting(!collapsed)
             }
         }
         .background(Tokens.Palette.paper.ignoresSafeArea())
@@ -141,14 +151,13 @@ struct StockInView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    productCard
-                    stepperRow
-                    costBox
-                    if let p = model.problem {
-                        Text(p).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.sell)
-                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("stockIn.problem")
+                    VStack(alignment: .leading, spacing: 12) {
+                        productCard
+                        stepperRow
+                        costBox
                     }
-                    blueCard.dynamicTypeSize(...DiscountPanel.labelCap)
+                    // 上下留白（14 + 10）一起算进去
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { cardEssentialHeight = $0 + 24 }
                     if model.showsExpiry { expirySection }
                 }
                 .padding(.horizontal, 20)
@@ -157,12 +166,27 @@ struct StockInView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityIdentifier("stockIn.scroll")
-            commitButton
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(Tokens.Palette.paper)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
+            // 蓝卡钉在滚动区外、「确认入库」上面：任何字号下都整块看得见，不会被按钮挡住半截（黄总 11/28 测试反馈）
+            VStack(spacing: 0) {
+                // 记不上的原因（例如没填进价）跟着钉在底部，点了「确认入库」一定看得见
+                if let p = model.problem {
+                    Text(p).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.sell)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("stockIn.problem")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20).padding(.top, 6)
+                }
+                blueCardView(compact: true)
+                    .dynamicTypeSize(...DiscountPanel.labelCap)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+                commitButton
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+            }
+            .background(Tokens.Palette.paper)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { cardBottomHeight = $0 }
         }
     }
 
@@ -362,10 +386,14 @@ struct StockInView: View {
     }
 
     /// 蓝卡：一共 / 入账多少、每个进价 / 加上原来的平均（预计）
-    private var blueCard: some View {
+    private var blueCard: some View { blueCardView(compact: false) }
+
+    /// `compact`：商品卡态钉在「确认入库」上方时用，省掉顶上的商品名（商品卡就在上面）和没填时的说明行，
+    /// 给上面的数量、进价多留地方
+    private func blueCardView(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             // 大字 / 最大辅助字号下商品卡会滚出首屏：蓝卡顶上带一行商品名，填钱时看得见是哪一样（PR #31 Fable 建议 1，同 S18-3）
-            if typeSize >= .xxxLarge, let p = model.product {
+            if !compact, typeSize >= .xxxLarge, let p = model.product {
                 Text(p.name).font(TypeScale.secondary.weight(.semibold)).foregroundStyle(Tokens.Palette.ink2)
                     .lineLimit(2).truncationMode(.middle)
                     .accessibilityIdentifier("stockIn.cardName")
@@ -380,8 +408,8 @@ struct StockInView: View {
             if let l = model.entryLine {
                 Text(l).font(TypeScale.body).foregroundStyle(Tokens.Palette.ink).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("stockIn.entryLine")
-            } else {
-                Text("填上\(model.qtyLabel.dropFirst(2))和多少钱，这里算总价")
+            } else if !compact {
+                Text("填上\(model.qtyLabel.dropFirst(2))和进价，这里算总价")
                     .font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2).fixedSize(horizontal: false, vertical: true)
             }
             if let a = model.averageLine {

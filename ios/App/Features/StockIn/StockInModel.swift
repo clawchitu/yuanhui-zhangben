@@ -4,7 +4,7 @@ import ShopCore
 
 /// 进货页（06a / 06b / 06c）的状态和动作。不碰界面，单元测试直接测它。
 ///
-/// - 扫到的码（相机、扫码枪、手输都走 `ScanHub`）→ 商品卡 +「进了几箱」「每箱多少钱」；标签随单位变（箱 / 条 / 瓶）。
+/// - 扫到的码（相机、扫码枪、手输都走 `ScanHub`）→ 商品卡 +「进了几箱」「每箱进价」；标签随单位变（箱 / 条 / 瓶）。
 ///   整件码按码上的换算入账（5 箱 × 24 = 120 罐）。数量键盘没有小数点。
 /// - 蓝卡：一共、入账多少、每个进价、「加上原来的，平均进价」——全部由 ShopCore 的 `StockInPreview` 算（整数分），
 ///   平均只是预计值，不写入流水。
@@ -121,7 +121,7 @@ final class StockInModel {
     var packUnit: String { conversion?.barcode.unitName ?? "件" }
     var baseUnit: String { product?.baseUnit ?? "个" }
     var qtyLabel: String { "进了几\(packUnit)" }
-    var costLabel: String { "每\(packUnit)多少钱" }
+    var costLabel: String { "每\(packUnit)进价" }
     var packCount: Int64? { Int64(qtyText).flatMap { $0 > 0 ? $0 : nil } }
     var costFen: Int64? { cost.fen }
     var showsExpiry: Bool { product?.trackExpiry ?? false }
