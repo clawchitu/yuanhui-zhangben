@@ -169,16 +169,17 @@ final class ScanLayoutUITests: XCTestCase {
         assertCameraArea(app, "卖出空态")
     }
 
-    /// 连续扫：扫到不暂停（不压暗）；最新一件置顶（价签）；结算条固定、不随清单滚动；到第 3 行取景框收到 16%；
-    /// 有价签时相机区可以给价签让高度（取景框最矮 72pt），价签的加减按钮整个露在结算条上面（§14，11/26）
+    /// 连续扫：扫到不暂停（不压暗）；最新一件在清单最上面；结算条固定、不随清单滚动；到第 2 行取景框收到 16%（§14 H03）；
+    /// 相机区可以给最上面那一行让高度（取景框最矮 72pt），那一行整行露在结算条上面（§14，11/26，H03）
     func testSellContinuousScanAndFixedCheckout() {
         let app = launch("sell", ["-uiScan", [Self.beer, Self.erguotou].joined(separator: ",")])
         wait("两件") { el(app, "sell.itemCount").label == "一共 2 件" }
         XCTAssertFalse(el(app, "scanner.holding").exists, "卖出页扫到不暂停")
-        // 价签是 .contain 容器，自身没有 label：看里面的字
-        let tagTexts = el(app, "sell.tag").staticTexts.allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(tagTexts.contains { $0.contains("二锅头") }, "最新一件置顶：\(tagTexts)")
-        assertCameraArea(app, mayYield: true, "卖出两行")
+        // 行是 .contain 容器，自身没有 label：看里面的字
+        wait("取景框收小") { el(app, "scanner.viewfinder").frame.height / app.windows.firstMatch.frame.height < 0.17 }
+        let topTexts = topRow(app).staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(topTexts.first { $0.count > 1 }?.contains("二锅头") == true, "最新一件置顶：\(topTexts)")
+        assertCameraArea(app, compact: true, mayYield: true, "卖出两行")
         assertFocusStepperVisible(app, "卖出两行")
         let app3 = launch("sell", ["-uiScan", [Self.beer, Self.erguotou, Self.noodle].joined(separator: ",")])
         wait("三件") { el(app3, "sell.itemCount").label == "一共 3 件" }
@@ -193,8 +194,16 @@ final class ScanLayoutUITests: XCTestCase {
         XCTAssertLessThanOrEqual(basket.frame.maxY, checkout.minY + 0.5, "清单在结算条上面")
     }
 
-    /// 价签「买几个」的加减按钮不滚动就整个露在结算条上面（让位规则保护的东西，§14 11/26）
+    private func topRow(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
+            .min { $0.frame.minY < $1.frame.minY } ?? el(app, "sell.line")
+    }
+
+    /// 最上面那一行（刚扫的）整行不滚动就露在结算条上面（让位规则保护的东西，§14 11/26、H03）
     private func assertFocusStepperVisible(_ app: XCUIApplication, _ ctx: String, file: StaticString = #filePath, line: UInt = #line) {
+        let r = topRow(app).frame, b0 = el(app, "sell.basket").frame, c0 = el(app, "sell.checkout").frame
+        XCTAssertGreaterThanOrEqual(r.minY, b0.minY - 0.5, "\(ctx) 最上面那一行在清单区里 \(r) / \(b0)", file: file, line: line)
+        XCTAssertLessThanOrEqual(r.maxY, c0.minY + 0.5, "\(ctx) 最上面那一行整行在结算条上面 \(r) / \(c0)", file: file, line: line)
         let s = el(app, "sell.qty.focus").frame, b = el(app, "sell.basket").frame, c = el(app, "sell.checkout").frame
         XCTAssertGreaterThanOrEqual(s.minY, b.minY - 0.5, "\(ctx) 加减按钮在购物篮区里 \(s) / \(b)", file: file, line: line)
         XCTAssertLessThanOrEqual(s.maxY, c.minY + 0.5, "\(ctx) 加减按钮不被结算条盖住 \(s) / \(c)", file: file, line: line)

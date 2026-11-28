@@ -1,9 +1,10 @@
 import XCTest
 
-/// 真机 11/26：卖出页价签上的商品名折成两行（「农夫山泉 饮用天然水550ml」）时黄色价签变高，
-/// 「买几个」那一栏的加减按钮被下面的结算条（一共 N 件 / 抹零 / 收好钱了）遮住一半。
-/// 验收：不管名字多长、开不开大字模式、是不是小屏（iPhone SE），不滚动时加减按钮都整个露在购物篮区里（结算条上面），
-/// 点「+」真的加一件。要在 iPhone SE（第 3 代）和 iPhone 16 Pro 上各跑一遍。码由 Debug 的 FakeScanner 喂进扫码层（和真扫码同一条路）
+/// 真机 11/26：卖出页刚扫那件的加减按钮被下面的结算条（一共 N 件 / 抹零 / 收好钱了）遮住一半。
+/// H03（黄总 11/28）去掉了大价签，改成整单清单：最新扫的那一行在最上面（黄底）。
+/// 验收：不管名字多长、开不开大字模式、是不是最大辅助字号，不滚动时最上面那一行（名称、单价、加减、删）都整个露在
+/// 清单区里（结算条上面），点「+」真的加一件。iPhone 17 上跑；也可在 iPhone SE（第 3 代）上跑。
+/// 码由 Debug 的 FakeScanner 喂进扫码层（和真扫码同一条路）
 @MainActor
 final class SellTagFitUITests: XCTestCase {
     static let wrap = "6900000000024", long = "6900000000017", beer = "6901035600016", noodle = "6902514300011"
@@ -39,12 +40,18 @@ final class SellTagFitUITests: XCTestCase {
 
     private func shot(_ app: XCUIApplication, _ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
-        a.name = "\(isSmall(app) ? "se" : "16pro")-\(name)"
+        a.name = "\(isSmall(app) ? "se" : "big")-\(name)"
         a.lifetime = .keepAlways
         add(a)
     }
 
-    /// 等布局稳定（取景框第 3 行起收小带 0.2 秒动画）
+    /// 清单最上面那一行（按屏幕位置）
+    private func topRow(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
+            .min { $0.frame.minY < $1.frame.minY } ?? el(app, "sell.line")
+    }
+
+    /// 等布局稳定（取景框第 2 行起收小带 0.2 秒动画）
     private func waitStable(_ app: XCUIApplication, _ e: XCUIElement) {
         var last = CGRect.null
         wait("位置稳定") {
@@ -54,8 +61,9 @@ final class SellTagFitUITests: XCTestCase {
         }
     }
 
-    private func check(_ ctx: String, largeText: Bool, ax: Bool, scan: [String], items: Int, extra: [String] = []) {
-        let app = launch(largeText: largeText, ax: ax, scan: scan, extra: extra)
+    private func check(_ ctx: String, largeText: Bool, ax: Bool, scan: [String], items: Int, role: String = "family",
+                       extra: [String] = []) {
+        let app = launch(largeText: largeText, ax: ax, scan: scan, role: role, extra: extra)
         wait("\(ctx)：一共 \(items) 件（现在「\(el(app, "sell.itemCount").label)」）") {
             el(app, "sell.itemCount").label == "一共 \(items) 件"
         }
@@ -65,6 +73,22 @@ final class SellTagFitUITests: XCTestCase {
         waitStable(app, checkout)
         shot(app, ctx)
         let s = stepper.frame, b = basket.frame, c = checkout.frame
+        // 最上面那一行整行（名称、单价、加减、删）不滚动就露在结算条上面
+        let row = topRow(app), r = row.frame
+        XCTAssertGreaterThanOrEqual(r.minY, b.minY - 0.5, "\(ctx)：最上面那一行上沿在清单区里 \(r) / \(b)")
+        XCTAssertLessThanOrEqual(r.maxY, c.minY + 0.5, "\(ctx)：最上面那一行整行在结算条上面 \(r) / 结算条 \(c)")
+        XCTAssertTrue(row.buttons.matching(NSPredicate(format: "label BEGINSWITH '删掉 '")).firstMatch.isHittable, "\(ctx)：「删」能点")
+        XCTAssertGreaterThanOrEqual(s.minY, r.minY - 0.5, "\(ctx)：加减按钮是最上面那一行的 \(s) / \(r)")
+        // 清单 ≥ 2 行、不是辅助字号（iPhone 17 标准 / 大字模式）：前两行都整行在结算条上面，看得到这一单（H03 第二轮）
+        if Set(scan).count >= 2, !ax {
+            let rows = app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
+                .sorted { $0.frame.minY < $1.frame.minY }
+            XCTAssertGreaterThanOrEqual(rows.count, 2, ctx)
+            if rows.count >= 2 {
+                XCTAssertLessThanOrEqual(rows[1].frame.maxY, c.minY + 0.5, "\(ctx)：第二行整行在结算条上面 \(rows[1].frame) / \(c)")
+                XCTAssertGreaterThanOrEqual(rows[1].frame.minY, b.minY - 0.5, ctx)
+            }
+        }
         XCTAssertGreaterThanOrEqual(s.minY, b.minY - 0.5, "\(ctx)：加减按钮上沿在购物篮区里 \(s) / \(b)")
         XCTAssertLessThanOrEqual(s.maxY, b.maxY + 0.5, "\(ctx)：加减按钮整个露在购物篮区里（不被结算条盖住）\(s) / 篮 \(b)")
         XCTAssertLessThanOrEqual(s.maxY, c.minY + 0.5, "\(ctx)：加减按钮在结算条上面 \(s) / 结算条 \(c)")
@@ -74,10 +98,11 @@ final class SellTagFitUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(finder.height, 72 - 0.5, "\(ctx)：取景框最矮 72pt \(finder)")
         XCTAssertGreaterThanOrEqual(finder.minY, c.maxY - 0.5, "\(ctx)：取景框在结算条下面 \(finder) / \(c)")
         XCTAssertTrue(app.buttons["sell.torch"].isHittable && app.buttons["scanner.manual"].isHittable, "\(ctx)：相机按钮能点")
-        // 名字开头永远看得到
-        let name = el(app, "priceTag.name")
+        // 名称整个看得到（长名换行，不截断）
+        let name = row.staticTexts.allElementsBoundByIndex.first { $0.label.count > 1 } ?? row.staticTexts.firstMatch   // 前面可能有小图上的首字
         XCTAssertTrue(name.exists, ctx)
         XCTAssertGreaterThanOrEqual(name.frame.minY, b.minY - 0.5, "\(ctx)：名称在篮子区里")
+        XCTAssertLessThanOrEqual(name.frame.maxY, c.minY + 0.5, "\(ctx)：名称整个在结算条上面")
         // 真点「+」（右端那个圆钮的中心）：数量加一
         let before = stepper.value as? String
         stepper.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
@@ -97,7 +122,7 @@ final class SellTagFitUITests: XCTestCase {
         }
     }
 
-    /// 篮子里已经有别的（价签下面还有行；第 3 行起取景框收小）：最新扫的长名在价签里，步进器照样整个露出来
+    /// 篮子里已经有别的（下面还有行；第 2 行起取景框收小）：最新扫的长名在最上面，整行照样露出来
     /// S23b-2：注销申请中卖出页的提示只在空篮时浮在虚线框上；篮里有货时价签和加减按钮照样整个露在结算条上面
     /// （Opus #62 建议 1：提示条放进布局时，iPhone SE 最大字号下加减按钮被挤到结算条后面）
     func testFocusStepperFullyVisibleWhileDeletePending() {
@@ -108,19 +133,13 @@ final class SellTagFitUITests: XCTestCase {
 
     func testFocusStepperFullyVisibleWithOtherLines() {
         check("water-2lines-large", largeText: true, ax: false, scan: [Self.beer, Self.wrap], items: 2)
+        check("water-3lines-standard", largeText: false, ax: false, scan: [Self.beer, Self.noodle, Self.wrap], items: 3)
         check("water-3lines-large", largeText: true, ax: false, scan: [Self.beer, Self.noodle, Self.wrap], items: 3)
         check("maotai-3lines-axmax", largeText: true, ax: true, scan: [Self.beer, Self.noodle, Self.long], items: 3)
     }
 
-    /// CI 回归（#60）：收银员、大字模式、普通长度的名字——价签用 0 档（照稿子），缩略图在；不能一上来就收到去掉缩略图的 3 档
-    func testCashierNormalNameKeepsThumb() {
-        let app = launch(largeText: true, ax: false, scan: [Self.noodle], role: "cashier")
-        wait("一共 1 件") { el(app, "sell.itemCount").label == "一共 1 件" }
-        XCTAssertTrue(el(app, "sell.qty.focus").waitForExistence(timeout: 5))
-        waitStable(app, el(app, "sell.checkout"))
-        shot(app, "cashier-noodle-large")
-        // 缩略图读屏不读、找不到元素：看名称左边让没让出缩略图的位置（3 档没缩略图，名称贴左边距 16）
-        let tag = el(app, "sell.tag").frame, name = el(app, "priceTag.name").frame
-        XCTAssertGreaterThanOrEqual(name.minX - tag.minX, 16 + 40, "名称左边留着缩略图 \(name) / 价签 \(tag)")
+    /// 收银员、大字模式、普通长度的名字：最上面那一行黄底整行可见，名称不截断（原来是价签缩略图的回归，H03 没有大价签了）
+    func testCashierTopRowFullyVisible() {
+        check("cashier-noodle-large", largeText: true, ax: false, scan: [Self.noodle], items: 1, role: "cashier")
     }
 }

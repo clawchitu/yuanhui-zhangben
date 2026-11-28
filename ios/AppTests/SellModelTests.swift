@@ -52,7 +52,7 @@ final class SellModelTests: XCTestCase {
         XCTAssertEqual(m.basket.lines.count, 2)
         XCTAssertEqual(m.focusLine?.barcode, Self.beer, "再扫一次的那一行回到价签")
         XCTAssertEqual(m.focusLine?.packCount, 2)
-        XCTAssertEqual(m.otherLines.map(\.barcode), [Self.erguotou])
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.beer, Self.erguotou])
     }
 
     func testCaseCodeIsASeparateLineFromTheSingleCan() throws {
@@ -73,10 +73,76 @@ final class SellModelTests: XCTestCase {
         XCTAssertEqual(m.focusLine?.packCount, 3)
         m.setCount(lineId: id, 0)
         XCTAssertEqual(m.basket.lines.map(\.barcode), [Self.beer])
-        XCTAssertEqual(m.focusLine?.barcode, Self.beer, "价签那一行删了，换成剩下的最后一行")
+        XCTAssertEqual(m.focusLine?.barcode, Self.beer, "最上面那一行删了，下一行顶上来")
         m.setCount(lineId: try XCTUnwrap(m.focusLine?.id), 0)
         XCTAssertTrue(m.basket.isEmpty)
         XCTAssertFalse(m.canCommit)
+    }
+
+    // MARK: H03 整单清单（黄总 11/28）
+
+    /// 显示顺序：最新扫的在最上面；再扫已有的那一行 +1 并移到最上面，别的行相对顺序不变；改件数不挪位置
+    func testDisplayOrderNewestFirstAndRescanMovesToTop() throws {
+        let m = try makeModel()
+        for c in [Self.beer, Self.erguotou, Self.noodle] { scan(m, c) }
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.noodle, Self.erguotou, Self.beer], "新的在上")
+        XCTAssertEqual(m.focusLine?.barcode, Self.noodle)
+        scan(m, Self.beer)
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.beer, Self.noodle, Self.erguotou], "重扫的移到最上面")
+        XCTAssertEqual(m.focusLine?.packCount, 2)
+        XCTAssertEqual(m.basket.lines.count, 3, "还是三行，没多一行")
+        let ergId = try XCTUnwrap(m.displayLines.last?.id)
+        m.setCount(lineId: ergId, 4)
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.beer, Self.noodle, Self.erguotou], "改件数不挪")
+        scan(m, Self.beerCase)
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.beerCase, Self.beer, Self.noodle, Self.erguotou])
+        XCTAssertEqual(m.scanSeq, 5, "每扫进一件都加一（清单滚回顶）")
+    }
+
+    /// 点「删」删掉一行：合计跟着变；删最上面那一行时下一行顶上来高亮
+    func testRemoveLine() throws {
+        let m = try makeModel()
+        for c in [Self.beer, Self.erguotou, Self.noodle] { scan(m, c) }
+        let erg = try XCTUnwrap(m.displayLines[1])
+        m.remove(lineId: erg.id)
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.noodle, Self.beer])
+        XCTAssertEqual(m.listTotalFen, 600 + 450)
+        XCTAssertEqual(m.itemCount, 2)
+        m.remove(lineId: try XCTUnwrap(m.focusLine?.id))
+        XCTAssertEqual(m.focusLine?.barcode, Self.beer, "最上面那一行删了，下一行顶上来")
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.beer])
+        m.remove(lineId: erg.id)
+        XCTAssertEqual(m.displayLines.count, 1, "已经删掉的行再删一次什么也不做")
+        XCTAssertNil(m.notice)
+    }
+
+    /// 抹过零再删一行：和改件数同一套规则，抹的零作废、回到按原价收、出「抹的零取消了」黄条（§14 S16-1）
+    func testRemoveLineClearsDiscount() throws {
+        let m = try makeModel()
+        for c in [Self.beer, Self.beer, Self.beer, Self.beer, Self.erguotou, Self.noodle] { scan(m, c) }
+        try m.setPaid(5300)
+        XCTAssertEqual(m.discountFen, 50)
+        m.remove(lineId: try XCTUnwrap(m.displayLines.first { $0.barcode == Self.noodle }?.id))
+        XCTAssertNil(m.discountFen, "删一行：抹零作废")
+        XCTAssertEqual(m.paidTotalFen, 5350 - 450)
+        XCTAssertEqual(m.notice, .paidCleared)
+    }
+
+    /// 一行一行删到空篮：回到空篮，记账、抹零都不可用，再扫照常从头排
+    func testRemoveAllLinesEmptiesTheBasket() throws {
+        let m = try makeModel()
+        for c in [Self.beer, Self.erguotou] { scan(m, c) }
+        try m.setPaid(3000)
+        for l in m.displayLines { m.remove(lineId: l.id) }
+        XCTAssertTrue(m.basket.isEmpty)
+        XCTAssertTrue(m.displayLines.isEmpty)
+        XCTAssertNil(m.focusLine)
+        XCTAssertNil(m.basket.paidOverrideFen, "空篮不留抹零")
+        XCTAssertFalse(m.canCommit)
+        XCTAssertFalse(m.canChangePaid)
+        XCTAssertEqual(m.order, [])
+        scan(m, Self.noodle)
+        XCTAssertEqual(m.displayLines.map(\.barcode), [Self.noodle])
     }
 
     func testEmptyBasketCannotCommitOrChangePaid() throws {
@@ -163,7 +229,7 @@ final class SellModelTests: XCTestCase {
         let m = SellModel(db: db)
         XCTAssertEqual(scan(m, "6900000000208"), .known, "停用商品照卖")
         XCTAssertEqual(m.focusLine?.conversion.product.archived, true)
-        XCTAssertTrue(FocusLineCard.caption(for: try XCTUnwrap(m.focusLine)).hasSuffix("已停用"))
+        XCTAssertTrue(BasketLineRow.caption(for: try XCTUnwrap(m.focusLine)).hasSuffix("已停用"))
     }
 
     func testOverLimitIsRejectedWithNotice() throws {

@@ -83,7 +83,7 @@ final class S16UITests: XCTestCase {
         let app = launch(["-uiScan", "\(Self.beer),\(Self.beer)"])
         waitItems(app, 2)
         XCTAssertEqual(el(app, "sell.qty.focus").value as? String, "2")
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "sell.line").count, 0, "只有价签一行")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "sell.line").count, 1, "只有一行")
         XCTAssertEqual(el(app, "sell.total").label, "12.00 元")
     }
 
@@ -297,10 +297,9 @@ final class S16UITests: XCTestCase {
     /// 长名里有代表性的几段：开头、中间、结尾都要画出来（截成两行、出「…」都会少）
     static let longNameParts = ["贵州茅台酒", "飞天", "礼盒装", "附赠两只小酒杯", "生肖纪念版"]
 
-    /// 商品名很长时：在下面的行里换行不截断（读画出来的字）；在价签里可以收成两行 / 一行（开头照样画出来、读屏读全名），
-    /// 换来「买几个」的加减按钮不滚就整个露在结算条上面（§14 S16 让位于「加减可见」，11/26）。
-    /// 两种情况都要：金额不出右边距、容器留足 20pt 页边距；滚到长名那里能看见，不被固定的结算区盖住；
-    /// 总价、抹零按钮、记账按钮互不重叠（长名在下面的行里，和在价签里各一次）
+    /// 商品名很长时：在清单里换行不截断（读画出来的字），最上面那一行和下面的行各一次（§14 H03：没有大价签了）。
+    /// 金额不出右边距、容器留足 20pt 页边距；滚到长名那里能看见，不被固定的结算区盖住；
+    /// 总价、抹零按钮、记账按钮互不重叠
     func testLongNameWrapsAndAmountsStayInside() throws {
         for order in [[Self.long, Self.long, Self.long, Self.erguotou], [Self.erguotou, Self.long, Self.long, Self.long]] {
             let app = launch(["-uiLongName", "-uiScan", order.joined(separator: ",")])
@@ -308,19 +307,8 @@ final class S16UITests: XCTestCase {
             let name = app.staticTexts[Self.longName]
             XCTAssertTrue(name.exists, "全名在（读屏读全名）")
             let visible = el(app, "sell.checkout").frame.minY - el(app, "sell.basket").frame.minY
-            let inTag = el(app, "sell.tag").staticTexts[Self.longName].exists
             var text = ""
-            if inTag {
-                // 价签：不滚动，加减整个在结算条上面；名称开头画出来了（可以收行、缩字、截尾）
-                let stepper = el(app, "sell.qty.focus").frame
-                XCTAssertGreaterThanOrEqual(stepper.minY, el(app, "sell.basket").frame.minY - 0.5, "价签加减在购物篮区里 \(stepper)")
-                XCTAssertLessThanOrEqual(stepper.maxY, el(app, "sell.checkout").frame.minY + 0.5,
-                                         "价签加减不被结算条盖住 \(stepper) / \(el(app, "sell.checkout").frame)")
-                XCTAssertGreaterThanOrEqual(name.frame.minY, el(app, "sell.basket").frame.minY - 0.5, "价签名称在购物篮区里")
-                XCTAssertLessThanOrEqual(name.frame.maxY, el(app, "sell.checkout").frame.minY + 0.5, "价签名称不被结算区盖住")
-                let head = try Self.renderedText(name)
-                XCTAssertTrue(head.contains("贵州茅台"), "价签上画出了名称开头：\(head)")
-            } else if name.frame.height <= visible {
+            if name.frame.height <= visible {
                 XCTAssertTrue(scrollIntoBasket(app, name),
                               "长名能整个滚进购物篮可视区 \(name.frame) / 清单 \(el(app, "sell.basket").frame) / 结算 \(el(app, "sell.checkout").frame)")
                 XCTAssertLessThanOrEqual(name.frame.maxY, el(app, "sell.checkout").frame.minY + 0.5, "长名不被结算区盖住")
@@ -338,14 +326,12 @@ final class S16UITests: XCTestCase {
                 XCTAssertTrue(scrollIntoBasket(app, name, .bottomEdge), "长名下沿滚得到 \(name.frame)")
                 text = head + (try visiblePart())
             }
-            if !inTag {
-                for part in Self.longNameParts {
-                    XCTAssertTrue(text.contains(part), "画出来的长名缺「\(part)」：\(text)")
-                }
-                XCTAssertFalse(text.contains("…") || text.contains("..."), "长名被截断：\(text)")
+            for part in Self.longNameParts {
+                XCTAssertTrue(text.contains(part), "画出来的长名缺「\(part)」：\(text)")
             }
+            XCTAssertFalse(text.contains("…") || text.contains("..."), "长名被截断：\(text)")
             assertInsideWindow(app, name, margin: 16, "长名")
-            let containers = [el(app, "sell.tag")] + app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
+            let containers = app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
             for c in containers where c.exists { assertPageMargins(app, c, c.identifier) }
             for s in app.descendants(matching: .any).matching(identifier: "sell.subtotal").allElementsBoundByIndex {
                 assertInsideWindow(app, s, margin: 16, "小计")
@@ -378,7 +364,7 @@ final class S16UITests: XCTestCase {
     }
 
     /// 03（扫码页布局改版后）：大字模式、稿子上的三样商品。清单区变矮，三行不再同屏：
-    /// 结算条固定在清单和取景框之间、始终完整可见；清单至少完整露出两行（价签 + 一行），其余滚动可见（S16-10）
+    /// 结算条固定在清单和取景框之间、始终完整可见；最新扫的那一行在最上面、整行可见，其余滚动可见（§14 H03，取代 S16-10）
     func testDesignBasketCheckoutFixedListScrolls() {
         let app = launch(["-uiScan", [Self.beer, Self.beer, Self.beer, Self.beer, Self.erguotou, Self.noodle].joined(separator: ",")])
         waitItems(app, 6)
@@ -398,27 +384,119 @@ final class S16UITests: XCTestCase {
             XCTAssertTrue(commitButton(app).isHittable, "\(ctx)：记账按钮能点")
             XCTAssertTrue(app.buttons["sell.discount"].isHittable, "\(ctx)：抹零按钮能点")
         }
-        let rows = { [self.el(app, "sell.tag")] + app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex }
+        let rows = { app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY } }
         XCTAssertEqual(rows().count, 3)
         func visible(_ r: XCUIElement) -> Bool {
             r.frame.minY >= basket.frame.minY - 0.5 && r.frame.maxY <= basket.frame.maxY + 0.5
         }
         assertCheckoutFixed("开始")
-        let shown = rows().filter(visible)
-        // iPhone SE（屏高 667）清单区约 190pt，价签自己就占满：只要求价签整个露出，其余滚动可见（§14，11/26）
-        let small = w.height < 700
-        XCTAssertGreaterThanOrEqual(shown.count, small ? 1 : 2, "清单至少完整露出\(small ? "一" : "两")行：\(rows().map(\.frame)) / 清单区 \(basket.frame)")
-        XCTAssertTrue(visible(el(app, "sell.tag")), "最新一件（价签）置顶可见")
-        XCTAssertTrue(el(app, "sell.qty.focus").isHittable, "价签的数量能点")
-        XCTAssertLessThanOrEqual(el(app, "sell.qty.focus").frame.maxY, checkout.frame.minY + 0.5, "价签加减整个在结算条上面")
+        let top = rows()[0]
+        XCTAssertTrue(top.staticTexts["康师傅红烧牛肉面"].exists, "最新扫的（方便面）在最上面")
+        XCTAssertTrue(visible(top), "最上面那一行整行可见：\(top.frame) / 清单区 \(basket.frame)")
+        XCTAssertTrue(el(app, "sell.qty.focus").isHittable, "刚扫那一行的数量能点")
+        XCTAssertTrue(app.buttons["sell.delete.\(Self.noodle)"].isHittable, "刚扫那一行的「删」能点")
+        XCTAssertLessThanOrEqual(el(app, "sell.qty.focus").frame.maxY, checkout.frame.minY + 0.5, "刚扫那一行的加减整个在结算条上面")
         // 滚到底：最后一行完整可见，结算条位置不动
         let before = checkout.frame
         basket.swipeUp()
         wait("最后一行滚得到 \(rows().last!.frame) / \(basket.frame)") { visible(rows().last!) }
         XCTAssertEqual(checkout.frame.minY, before.minY, accuracy: 0.5, "结算条固定，不随清单滚动")
         assertCheckoutFixed("滚到底")
-        let lines = app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
-        for l in lines { XCTAssertLessThanOrEqual(l.frame.height, 100, "两行式每行贴稿约 95pt，实际 \(l.frame.height)") }
+    }
+
+    // MARK: H03 整单清单（黄总 11/28）
+
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let a = XCTAttachment(screenshot: app.screenshot())
+        a.name = "h03-\(name)"
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    /// 清单各行从上到下（按屏幕位置）
+    private func listRows(_ app: XCUIApplication) -> [XCUIElement] {
+        app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
+    }
+
+    private func rowNames(_ app: XCUIApplication) -> [String] {
+        // 每行第一段两个字以上的字是名称（前面可能有小图上的首字）
+        listRows(app).map { r in r.staticTexts.allElementsBoundByIndex.map(\.label).first { $0.count > 1 } ?? "" }
+    }
+
+    /// 清单往下滚了以后再扫一样：清单自动回到顶部，新扫的那一行整行可见（Codex #84 r1 必须修 1）。
+    /// 每 4 秒喂一个码：1 秒啤酒、5 秒二锅头、9 秒长名茅台、13 秒方便面；第 3 样进来后把清单滚到底，等第 4 样
+    func testNewScanScrollsListBackToTop() {
+        let app = launch(["-uiLongName", "-uiScanGap", "4",
+                          "-uiScan", [Self.beer, Self.erguotou, Self.long, Self.noodle].joined(separator: ",")])
+        waitItems(app, 3)
+        let basket = el(app, "sell.basket")
+        func visible(_ r: XCUIElement) -> Bool {
+            r.frame.minY >= basket.frame.minY - 0.5 && r.frame.maxY <= basket.frame.maxY + 0.5
+        }
+        basket.swipeUp()
+        wait("滚下去了：最上面那一行（茅台）不再整行可见") { !visible(listRows(app)[0]) }
+        XCTAssertEqual(el(app, "sell.itemCount").label, "一共 3 件", "滚完时第 4 样还没进来（时序前提）")
+        waitItems(app, 4)
+        wait("新扫的方便面在最上面、整行可见") {
+            let rows = listRows(app)
+            return rows.first.map { visible($0) && $0.staticTexts["康师傅红烧牛肉面"].exists } ?? false
+        }
+        XCTAssertTrue(app.buttons["sell.delete.\(Self.noodle)"].isHittable, "新扫那一行的「删」能点")
+        shot(app, "scroll-back-to-top")
+    }
+
+    /// 连扫 3 样 → 3 行都在、最新的在最上面；再扫第 1 样 → 它到最上面、数量 2；点第 2 行的「删」→ 剩 2 行、合计对
+    func testWholeOrderListNewestFirstRescanAndDelete() {
+        let (beer, erg, noodle) = ("青岛啤酒 500ml", "牛栏山二锅头 500ml", "康师傅红烧牛肉面")
+        var app = launch(["-uiScan", [Self.beer, Self.erguotou, Self.noodle].joined(separator: ",")])
+        waitItems(app, 3)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertEqual(rowNames(app), [noodle, erg, beer], "新的在上")
+        XCTAssertEqual(el(app, "sell.total").label, "35.50 元")
+        // 大字模式 3 件：前两行整行不滚动就在结算条上面（H03 第二轮：看得到这一单）
+        let checkoutTop = el(app, "sell.checkout").frame.minY
+        let rows3 = listRows(app)
+        XCTAssertEqual(rows3.count, 3)
+        for r in rows3.prefix(2) {
+            XCTAssertLessThanOrEqual(r.frame.maxY, checkoutTop + 0.5, "前两行整行在结算条上面 \(r.frame) / \(checkoutTop)")
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["sell.price.\(Self.noodle)"].exists, "单价留好了标识（下一步改价按钮用）")
+        shot(app, "3rows-large")
+        app.terminate()
+
+        app = launch(["-uiScan", [Self.beer, Self.erguotou, Self.noodle, Self.beer].joined(separator: ",")])
+        waitItems(app, 4)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertEqual(rowNames(app), [beer, noodle, erg], "再扫的啤酒移到最上面")
+        XCTAssertEqual(el(app, "sell.qty.focus").value as? String, "2", "最上面那一行是啤酒 ×2")
+        XCTAssertEqual(listRows(app).count, 3, "还是 3 行")
+        let del = app.buttons["sell.delete.\(Self.noodle)"]
+        XCTAssertEqual(del.label, "删掉 \(noodle)", "读屏念「删掉 名称」")
+        XCTAssertGreaterThanOrEqual(del.frame.width, 56 - 0.5)
+        XCTAssertGreaterThanOrEqual(del.frame.height, 56 - 0.5)
+        shot(app, "rescan-large")
+        del.tap()
+        waitItems(app, 3)
+        XCTAssertEqual(rowNames(app), [beer, erg], "删掉第 2 行（方便面）")
+        XCTAssertEqual(el(app, "sell.total").label, "37.00 元", "啤酒 2 × 6.00 + 二锅头 25.00")
+        XCTAssertFalse(el(app, "sell.notice").exists, "没抹零：删了不出黄条")
+        shot(app, "after-delete-large")
+        commitButton(app).tap()
+        wait("记上一笔") { ledger(app)["batches"] == "1" }
+        XCTAssertEqual(ledger(app)["lastLines"], "2")
+        XCTAssertEqual(ledger(app)["lastList"], "3700")
+    }
+
+    /// 抹过零再点「删」：和改件数同一套规则，抹的零取消、出黄条，按原价收
+    func testDeleteAfterDiscountClearsIt() {
+        let app = launch(["-uiScan", [Self.beer, Self.erguotou].joined(separator: ","), "-uiPaid", "3000"])
+        waitItems(app, 2)
+        wait("抹零生效") { el(app, "sell.total").label == "30.00 元" }
+        app.buttons["sell.delete.\(Self.beer)"].tap()
+        waitItems(app, 1)
+        XCTAssertTrue(el(app, "sell.notice").waitForExistence(timeout: 3))
+        XCTAssertTrue(el(app, "sell.notice").label.contains("刚才抹的零取消了"))
+        XCTAssertEqual(el(app, "sell.total").label, "25.00 元")
     }
 
     /// 最大辅助字号下「记好了」黑卡不参与布局：顶栏返回钮、记账按钮和空篮时在同一位置、整个在屏内、能点；
