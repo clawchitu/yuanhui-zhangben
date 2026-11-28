@@ -4,8 +4,9 @@ import ShopCore
 
 /// 卖出页（03 系列）的状态和动作：扫码进购物篮、改件数、记账。不碰界面，单元测试直接测它。
 ///
-/// - 扫到的码按 §14 S12-2 的合并键并进购物篮（同码再扫 = 那一行 +1），刚扫的那一行放在最上面的价签里（03）。
-/// - 步进器减到 0 删掉这一行。
+/// - 扫到的码按 §14 S12-2 的合并键并进购物篮（同码再扫 = 那一行 +1）。清单是整单（§14 H03，黄总 11/28）：
+///   最新扫的那一行在最上面（再扫已有的那一行也移到最上面），按扫的先后往下排（`displayLines`）。
+/// - 步进器减到 0、点「删」都删掉这一行（同一条路：抹的零作废）。
 /// - 「收好钱了，记账」：`LocalDB.recordSale` 一个事务写批次、各行流水和 `sale_batch` op；成功后清空购物篮、
 ///   显示「记好了 ¥xx」（03d），停在卖出页。正在记账时和购物篮为空时再按都不会多记一笔。
 @MainActor @Observable
@@ -62,8 +63,10 @@ final class SellModel {
     /// 正在登记的码；登记页关掉（存好或返回）时清空
     var registerCode: RegisterRequest?
     private(set) var basket = Basket()
-    /// 刚扫的那一行（价签里那一行）
-    private(set) var focusId: UUID?
+    /// 清单的显示顺序：行 id，最近扫的在前（扫到 / 再扫一次就挪到最前；改件数不挪）
+    private(set) var order: [UUID] = []
+    /// 每扫进一件加一（同一行再扫也加），界面按它把清单滚回顶
+    private(set) var scanSeq = 0
     private(set) var done: Done?
     private(set) var notice: Notice?
     /// 每出一次黄条加一（同样的黄条再出一次也加），界面按它重新计时（Fable 8）
@@ -86,16 +89,16 @@ final class SellModel {
 
     // MARK: - 读
 
-    /// 价签里那一行（没有就是篮子里最后加的那一行）
-    var focusLine: Basket.Line? {
-        basket.lines.first { $0.id == focusId } ?? basket.lines.last
+    /// 清单从上到下：最近扫的在最上面；万一有不在 `order` 里的行（不该有），按加入顺序倒排接在后面
+    var displayLines: [Basket.Line] {
+        let byId = Dictionary(basket.lines.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = order.compactMap { byId[$0] }
+        let rest = basket.lines.reversed().filter { !order.contains($0.id) }
+        return known + rest
     }
 
-    /// 价签下面的各行：除价签那一行外，新加的在上
-    var otherLines: [Basket.Line] {
-        let f = focusLine?.id
-        return basket.lines.reversed().filter { $0.id != f }
-    }
+    /// 最上面那一行（刚扫的，黄底高亮）；空篮是 nil
+    var focusLine: Basket.Line? { displayLines.first }
 
     var itemCount: Int64 { basket.itemCount }
     var listTotalFen: Int64 { (try? basket.listTotal().raw) ?? 0 }
@@ -155,7 +158,10 @@ final class SellModel {
             show(.rejected(reason ?? "超出上限"))
             return false
         }
-        focusId = basket.lines[i].id
+        let id = basket.lines[i].id
+        order.removeAll { $0 == id }
+        order.insert(id, at: 0)
+        scanSeq &+= 1
         clearPaidOverride()
         return true
     }
@@ -185,14 +191,17 @@ final class SellModel {
         let line = basket.lines[i]
         do {
             try basket.setCount(at: i, Int64(n))
-            if basket.lines.first(where: { $0.id == focusId }) == nil { focusId = basket.lines.last?.id }
+            if n <= 0 { order.removeAll { $0 == lineId } }
             clearPaidOverride()
         } catch {
             show(.rejected(Self.limitReason(line.conversion, count: Int64(n)) ?? "超出上限"))
         }
     }
 
-    /// 篮子一变（扫进新东西、改件数），之前抹的零作废，回到按原价收：抹零是对着当时的原价定的，
+    /// 点这一行的「删」：直接删（不二次确认），和件数减到 0 走同一条路（抹的零作废、出黄条）
+    func remove(lineId: UUID) { setCount(lineId: lineId, 0) }
+
+    /// 篮子一变（扫进新东西、改件数、删一行），之前抹的零作废，回到按原价收：抹零是对着当时的原价定的，
     /// 原价变了还留着旧实收，会把多出来的东西白送或把七折检查绕过去。作废的那一刻出黄条（§14 S16-1）
     private func clearPaidOverride() {
         guard basket.paidOverrideFen != nil else { return }
@@ -265,7 +274,7 @@ final class SellModel {
             let kinds = basket.lines.count, items = basket.itemCount
             let payload = try db.recordSale(basket, at: now)
             basket.clear()
-            focusId = nil
+            order = []
             notice = nil
             done = Done(id: payload.batchId, paidFen: paid, kinds: kinds, items: items)
             commitCount += 1

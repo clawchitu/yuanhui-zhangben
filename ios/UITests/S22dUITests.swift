@@ -191,8 +191,8 @@ final class S22dUITests: XCTestCase {
         app.buttons["返回"].firstMatch.tap()
         XCTAssertTrue(el(app, "page.sell").waitForExistence(timeout: 5), "回卖出页，不回 04a")
         XCTAssertFalse(el(app, "page.newProduct").exists)
-        XCTAssertTrue(el(app, "sell.tag").waitForExistence(timeout: 5), "这一件放进了单子")
-        XCTAssertTrue(el(app, "sell.tag").label.contains(Self.name) || app.staticTexts[Self.name].exists, "价签是刚登记的商品")
+        XCTAssertTrue(el(app, "sell.line").waitForExistence(timeout: 5), "这一件放进了单子")
+        XCTAssertTrue(el(app, "sell.line").staticTexts[Self.name].exists || app.staticTexts[Self.name].exists, "清单里是刚登记的商品")
         idle(4)
         XCTAssertEqual(stub.requests(method: "POST").count, 0, "返回 = 跳过：不发 select")
     }
