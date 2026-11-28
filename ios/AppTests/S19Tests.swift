@@ -49,7 +49,7 @@ final class S19Tests: XCTestCase {
         let m = try model(db)
         XCTAssertEqual(m.handle(Scan(code: Self.colaPack, source: .gun)), .known)
         XCTAssertEqual(m.qtyLabel, "进了几箱")
-        XCTAssertEqual(m.costLabel, "每箱多少钱")
+        XCTAssertEqual(m.costLabel, "每箱进价")
         XCTAssertEqual(m.packBadge, "整箱码　1 箱 = 24 罐")
         XCTAssertEqual(m.cardSubtitle, "单罐卖 ¥3.00　店里还有 30 罐")
         XCTAssertNil(m.active, "扫到后先出商品卡，键盘不出来（扫码页布局方案）")
@@ -83,10 +83,10 @@ final class S19Tests: XCTestCase {
         let m = try model(db)
         _ = scan(m, Self.carton)
         XCTAssertEqual(m.qtyLabel, "进了几条")
-        XCTAssertEqual(m.costLabel, "每条多少钱")
+        XCTAssertEqual(m.costLabel, "每条进价")
         _ = scan(m, Self.erguotou)
         XCTAssertEqual(m.qtyLabel, "进了几瓶")
-        XCTAssertEqual(m.costLabel, "每瓶多少钱")
+        XCTAssertEqual(m.costLabel, "每瓶进价")
         XCTAssertNil(m.packBadge, "单件码没有整箱签")
     }
 

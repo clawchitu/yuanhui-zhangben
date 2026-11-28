@@ -91,13 +91,22 @@ final class ScanLayoutUITests: XCTestCase {
         let holding = el(app, "scanner.holding")
         XCTAssertTrue(holding.waitForExistence(timeout: 10), "取景框压暗")
         XCTAssertEqual(holding.label, "已扫到，先确认上面这件")
-        let finder = el(app, "scanner.viewfinder").frame
-        for id in ["stockIn.name", "stockIn.stepper", "stockIn.commit"] {
+        // 黄总 11/28：商品卡、数量、进价、蓝卡、确认入库要整块露出来。取景框先往下沉、收矮（最矮 72pt）让地方；
+        // 收到最矮还放不下（大字、屏幕矮，如 iPhone 17 大字模式）时相机区整个收起
+        let w = app.windows.firstMatch.frame
+        let viewfinder = el(app, "scanner.viewfinder")
+        let cameraShown = viewfinder.isHittable
+        for id in ["stockIn.name", "stockIn.stepper", "stockIn.cost", "stockIn.total", "stockIn.commit"] {
             XCTAssertTrue(el(app, id).exists, id)
-            XCTAssertLessThanOrEqual(el(app, id).frame.maxY, finder.minY, "\(id) 在取景框上面")
+            XCTAssertTrue(w.contains(el(app, id).frame), "\(id) 整块在屏幕内 \(el(app, id).frame)")
+            if cameraShown { XCTAssertLessThanOrEqual(el(app, id).frame.maxY, viewfinder.frame.minY, "\(id) 在取景框上面") }
         }
         XCTAssertFalse(app.buttons["点"].exists, "扫到后不出键盘")
-        assertCameraArea(app, compact: true, "进货商品卡")
+        if cameraShown {
+            assertCameraArea(app, compact: true, mayYield: true, "进货商品卡")
+        } else {
+            XCTAssertFalse(app.buttons["sell.torch"].isHittable, "相机区收起")
+        }
         // 「－ 数量 ＋」：从 1 加到 3
         let stepper = el(app, "stockIn.stepper")
         XCTAssertEqual(stepper.value as? String, "1")
@@ -116,6 +125,21 @@ final class ScanLayoutUITests: XCTestCase {
         XCTAssertTrue(el(app, "stockIn.empty").waitForExistence(timeout: 5), "确认后回到空态")
         wait("压暗去掉") { !holding.exists }
         assertCameraArea(app, "进货确认后")
+    }
+
+    /// 黄总 11/28：标准字号（大字关）放得下时相机区还在、压暗，取景框往下沉收矮让地方；商品卡到确认入库都在取景框上面、整块露出
+    func testStockInCardYieldsCameraWhenItFits() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "home", "-uiLargeText", "off", "-uiProbe", "-uiRoute", "stockIn", "-uiScan", Self.colaPack]
+        app.launch()
+        let holding = el(app, "scanner.holding")
+        XCTAssertTrue(holding.waitForExistence(timeout: 15), "取景框压暗")
+        let viewfinder = el(app, "scanner.viewfinder")
+        XCTAssertTrue(viewfinder.isHittable, "放得下时相机区不收起")
+        for id in ["stockIn.name", "stockIn.stepper", "stockIn.cost", "stockIn.total", "stockIn.commit"] {
+            XCTAssertLessThanOrEqual(el(app, id).frame.maxY, viewfinder.frame.minY, "\(id) 在取景框上面")
+        }
+        assertCameraArea(app, compact: true, mayYield: true, "进货商品卡（大字关）")
     }
 
     /// 「重新扫」（取消）后恢复识别
