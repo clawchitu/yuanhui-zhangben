@@ -79,6 +79,16 @@ final class SellTagFitUITests: XCTestCase {
         XCTAssertLessThanOrEqual(r.maxY, c.minY + 0.5, "\(ctx)：最上面那一行整行在结算条上面 \(r) / 结算条 \(c)")
         XCTAssertTrue(row.buttons.matching(NSPredicate(format: "label BEGINSWITH '删掉 '")).firstMatch.isHittable, "\(ctx)：「删」能点")
         XCTAssertGreaterThanOrEqual(s.minY, r.minY - 0.5, "\(ctx)：加减按钮是最上面那一行的 \(s) / \(r)")
+        // 清单 ≥ 2 行、不是辅助字号（iPhone 17 标准 / 大字模式）：前两行都整行在结算条上面，看得到这一单（H03 第二轮）
+        if Set(scan).count >= 2, !ax {
+            let rows = app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
+                .sorted { $0.frame.minY < $1.frame.minY }
+            XCTAssertGreaterThanOrEqual(rows.count, 2, ctx)
+            if rows.count >= 2 {
+                XCTAssertLessThanOrEqual(rows[1].frame.maxY, c.minY + 0.5, "\(ctx)：第二行整行在结算条上面 \(rows[1].frame) / \(c)")
+                XCTAssertGreaterThanOrEqual(rows[1].frame.minY, b.minY - 0.5, ctx)
+            }
+        }
         XCTAssertGreaterThanOrEqual(s.minY, b.minY - 0.5, "\(ctx)：加减按钮上沿在购物篮区里 \(s) / \(b)")
         XCTAssertLessThanOrEqual(s.maxY, b.maxY + 0.5, "\(ctx)：加减按钮整个露在购物篮区里（不被结算条盖住）\(s) / 篮 \(b)")
         XCTAssertLessThanOrEqual(s.maxY, c.minY + 0.5, "\(ctx)：加减按钮在结算条上面 \(s) / 结算条 \(c)")

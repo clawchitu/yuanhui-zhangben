@@ -431,6 +431,14 @@ final class S16UITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         XCTAssertEqual(rowNames(app), [noodle, erg, beer], "新的在上")
         XCTAssertEqual(el(app, "sell.total").label, "35.50 元")
+        // 大字模式 3 件：前两行整行不滚动就在结算条上面（H03 第二轮：看得到这一单）
+        let checkoutTop = el(app, "sell.checkout").frame.minY
+        let rows3 = listRows(app)
+        XCTAssertEqual(rows3.count, 3)
+        for r in rows3.prefix(2) {
+            XCTAssertLessThanOrEqual(r.frame.maxY, checkoutTop + 0.5, "前两行整行在结算条上面 \(r.frame) / \(checkoutTop)")
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["sell.price.\(Self.noodle)"].exists, "单价留好了标识（下一步改价按钮用）")
         shot(app, "3rows-large")
         app.terminate()
 

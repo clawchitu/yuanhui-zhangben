@@ -21,10 +21,11 @@ struct SellView: View {
     @State private var showManual = false
     @State private var showDiscount = false
     @State private var fedFixture = false
-    /// 量出来的：顶栏、结算条、清单最上面那一行的高度。相机区按它们让出清单的高度
+    /// 量出来的：顶栏、结算条、清单最上面两行的高度。相机区按它们让出清单的高度
     @State private var modeBarHeight: CGFloat = 0
     @State private var checkoutHeight: CGFloat = 0
     @State private var topRowHeight: CGFloat = 0
+    @State private var secondRowHeight: CGFloat = 0
     private let fixture: SellFixture
 
     init(db: LocalDB, fixture: SellFixture) {
@@ -38,11 +39,14 @@ struct SellView: View {
     /// （不只靠键盘收起的通知），关掉后不点屏幕直接扣扳机照样进（§14 S14-4）
     private var covered: Bool { showManual || showDiscount || model.registerCode != nil }
 
-    /// 相机区上沿至少要在哪：顶栏 + 清单上留白 + 最上面那一行（刚扫的）+ 结算条。小屏、大字模式下取景框收矮让出来，
-    /// 刚扫那一行的名称、加减、删整行露在结算条上面，不用滚（§14 H03，取代 S16-13）。空篮不要求
+    /// 相机区上沿至少要在哪：顶栏 + 清单上留白 + 最上面两行（只有一行时就一行）+ 结算条。取景框收矮让出来，
+    /// 前两行（刚扫的和上一件）整行露在结算条上面，不用滚，看得到这一单（§14 H03，取代 S16-13）。
+    /// 取景框最矮 72pt：两行放不下时 ScanLayout 收到 72pt 为止，第一行（比两行矮）照样整行露出来。空篮不要求
     private var reservedTop: CGFloat {
         guard model.focusLine != nil, topRowHeight > 0 else { return 0 }
-        return modeBarHeight + Self.basketTopPadding + topRowHeight + checkoutHeight
+        let rows = model.basket.lines.count >= 2 && secondRowHeight > 0
+            ? topRowHeight + Self.rowSpacing + secondRowHeight : topRowHeight
+        return modeBarHeight + Self.basketTopPadding + rows + checkoutHeight
     }
 
     /// 取景框收小（屏高 16%）：清单到第 2 行、或系统辅助字号下，让上面的清单多露几行（扫码页布局方案第 5 条，H03 改成 2 行起）
@@ -170,13 +174,15 @@ struct SellView: View {
                     VStack(spacing: 0) {
                         Color.clear.frame(height: 0).id(Self.listTop)
                         // 上留白放在锚点下面：滚回顶（scrollTo 锚点）时留白也露出来
-                        VStack(spacing: 8) {
+                        VStack(spacing: Self.rowSpacing) {
                             ForEach(Array(model.displayLines.enumerated()), id: \.element.id) { i, line in
                                 BasketLineRow(line: line, model: model, isTop: i == 0)
                                     .background {
-                                        // 换了一行到最上面时这个量高的视图是新插进来的，当场量一次（同高的行挪上来也量得到）
+                                        // 换了一行到第 1 / 第 2 位时这个量高的视图是新插进来的，当场量一次（同高的行挪上来也量得到）
                                         if i == 0 {
                                             Color.clear.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { topRowHeight = $0 }
+                                        } else if i == 1 {
+                                            Color.clear.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { secondRowHeight = $0 }
                                         }
                                     }
                             }
@@ -196,6 +202,7 @@ struct SellView: View {
     }
 
     static let basketTopPadding: CGFloat = 12
+    static let rowSpacing: CGFloat = 8
     private static let listTop = "sell.listTop"
 
     /// 黄条。「抹的零取消了」比别的黄条更醒目：墨色粗边框、换成撤回图标、停得更久（§14 S16-1，Fable #21）
@@ -281,77 +288,55 @@ struct SellView: View {
 
 // MARK: - 清单的一行
 
-/// 清单的一行：名称（长名换行，不截断）+ 右上角「删」；单价（整件码写「每箱（24 罐）」）；步进器 + 小计。
-/// 最上面那一行（刚扫的）价签黄底、带商品小图（S22c：认得出是哪样；辅助字号下不放，给名称让宽），其余白卡（§14 H03）
+/// 清单的一行，两层（贴稿子 03 的行距，标准字号约 100pt）：
+/// 第一层名称（长名换行，不截断）+ 右边「删」；第二层步进器 + 右边一列（上「单价 ¥4.50」/ 整件码「每箱（24 罐） ¥132.00」，
+/// 下「小计 ¥4.50」）。最上面那一行（刚扫的）价签黄底、名称左边 40pt 小图（S22c），其余白卡（§14 H03）。
+/// 放不下时（大字模式、辅助字号）按 ViewThatFits 降级：单价小计挪到步进器下面；辅助字号下「删」挪到步进器那一层，
+/// 名称占满整行、不放小图，小计不写「小计」两个字（读屏照读），单价那一小行用固定小字
 struct BasketLineRow: View {
     let line: Basket.Line
     let model: SellModel
     var isTop = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// 辅助字号下行要矮：「删」挪到加减那一栏右边（名称占满整行、少折一两行），小计不写「小计」两个字（读屏照读），
-    /// 刚扫那一行在最矮的取景框上面也能整行露出来（§14 H03）
     private var stacked: Bool { typeSize.isAccessibilitySize }
+    private var subtotalFen: Int64 { SellModel.lineAmountFen(line) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 8) {
                 if isTop, !stacked {
                     Thumb(initial: ProductNaming.isPlaceholder(line.name) ? nil : line.name.first.map(String.init),
-                          ref: Thumb.ref(line.conversion.product), size: 48)
-                        .padding(.top, 6)
+                          ref: Thumb.ref(line.conversion.product), size: 40)
                 }
                 Text(line.name)
                     .font(TypeScale.body.weight(.bold))
                     .foregroundStyle(Tokens.Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 6)
+                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                     .padding(.trailing, stacked ? 10 : 0)
                 if !stacked { deleteButton }
             }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(Self.caption(for: line))
-                    .font(TypeScale.secondary)
-                    .foregroundStyle(Tokens.Palette.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                PriceText(cents: Int(SellModel.unitPriceFen(line)), size: 22, color: Tokens.Palette.ink2)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("sell.unitPrice")
             ViewThatFits(in: .horizontal) {
-                if stacked {
-                    HStack(spacing: 4) {
-                        stepper
-                        Spacer(minLength: 4)
-                        FittingPrice(cents: SellModel.lineAmountFen(line), sizes: [24, 18])
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("小计 \(Money.yuanString(Int(SellModel.lineAmountFen(line)))) 元")
-                            .accessibilityIdentifier("sell.subtotal")
-                        deleteButton.padding(.vertical, -Self.hitOverhang)
-                    }
-                }
-                HStack(spacing: 8) {
+                HStack(alignment: .center, spacing: 4) {
                     stepper
                     Spacer(minLength: 4)
-                    subtotal
-                    if stacked { deleteButton.padding(.vertical, -Self.hitOverhang) }
+                    amounts(label: !stacked)
+                    if stacked { deleteButton }
                 }
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack {
                         stepper
                         Spacer(minLength: 4)
-                        if stacked { deleteButton.padding(.vertical, -Self.hitOverhang) }
+                        if stacked { deleteButton }
                     }
-                    subtotal
+                    amounts(label: !stacked)
                 }
             }
-            .padding(.top, stacked ? 2 : 4)
         }
-        .padding(.leading, 14)
+        .padding(.leading, 12)
         .padding(.trailing, 4)
-        .padding(.top, 4)
-        .padding(.bottom, 10)
+        .padding(.vertical, 6)
         .background(isTop ? Tokens.Palette.tag : Tokens.Palette.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             if !isTop { RoundedRectangle(cornerRadius: 14).strokeBorder(Tokens.Palette.line, lineWidth: 1) }
@@ -360,9 +345,34 @@ struct BasketLineRow: View {
         .accessibilityIdentifier("sell.line")
     }
 
+    /// 右边一列：上面小字单价（下一步做成点了改价的按钮，先留好标识 `sell.price.<码>`），下面小计
+    private func amounts(label: Bool) -> some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                // 辅助字号下这一小行用固定 15pt、整件码只写「每箱」：和步进器、小计、删挤在同一层，行不变高
+                Text(Self.caption(for: line, short: stacked))
+                    .font(stacked ? .system(size: 15) : TypeScale.secondary)
+                    .foregroundStyle(Tokens.Palette.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                PriceText(cents: Int(SellModel.unitPriceFen(line)), size: stacked ? 16 : 18, color: Tokens.Palette.ink2)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("sell.price.\(line.barcode)")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if label { Text("小计").font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2) }
+                FittingPrice(cents: subtotalFen, sizes: stacked ? [22, 18] : [26, 22, 18])
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("小计 \(Money.yuanString(Int(subtotalFen))) 元")
+            .accessibilityIdentifier("sell.subtotal")
+        }
+        .padding(.trailing, stacked ? 0 : 10)
+    }
+
     /// 「单价」；整件码写明 1 件是几个（「每箱（24 罐）」）；已停用的商品照卖，标一句
-    static func caption(for line: Basket.Line) -> String {
-        var s = line.packQty > 1 ? "每\(line.conversion.unitLabel)" : "单价"
+    static func caption(for line: Basket.Line, short: Bool = false) -> String {
+        let unit = short ? line.conversion.barcode.unitName : line.conversion.unitLabel
+        var s = line.packQty > 1 ? "每\(unit)" : "单价"
         if line.conversion.product.archived { s += " · 已停用" }
         return s
     }
@@ -371,14 +381,16 @@ struct BasketLineRow: View {
     private var deleteButton: some View {
         Button { model.remove(lineId: line.id) } label: {
             VStack(spacing: 0) {
-                Image(systemName: "trash").font(.system(size: 20, weight: .bold))
-                Text("删").font(.system(size: 15, weight: .bold))
+                Image(systemName: "trash").font(.system(size: 18, weight: .bold))
+                Text("删").font(.system(size: 14, weight: .bold))
             }
             .foregroundStyle(Tokens.Palette.sell)
             .frame(width: Tokens.Size.minHitTarget, height: Tokens.Size.minHitTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressDimStyle())
+        // 点按区 56pt，上下各 8pt 伸进行的留白里、不撑高这一行（同步进器的做法）
+        .padding(.vertical, -8)
         .accessibilityLabel("删掉 \(line.name)")
         .accessibilityIdentifier("sell.delete.\(line.barcode)")
     }
@@ -391,16 +403,6 @@ struct BasketLineRow: View {
     }
 
     static let hitOverhang = (QuantityStepper.hitSize(compact: true) - QuantityStepper.diameter(compact: true)) / 2
-
-    private var subtotal: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("小计").font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
-            FittingPrice(cents: SellModel.lineAmountFen(line), sizes: [30, 24, 18])
-        }
-        .padding(.trailing, 10)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("sell.subtotal")
-    }
 }
 
 extension SellModel {
