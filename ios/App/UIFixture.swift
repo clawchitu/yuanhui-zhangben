@@ -23,7 +23,8 @@ import ShopCore
 ///   -uiRecords | -uiRecords none                S20：装上稿子 07a / 07b / 07c 的账（none = 一笔都没有，但「刚记的」走真数据）
 ///   -uiRecordsTab yesterday|earlier、-uiRecordsDay N   记的账页一打开就切到这一栏 / 点开 07c 第 N 天
 ///   -uiReviewGoods                               S25：两样待确认商品（白象有单件码；另一样卖价 0、没条码）
-///   -uiReviewOutcome applied|stale               S25：22b 交补全的假通道（不连服务器）
+///   -uiReviewOutcome applied|stale               S25：22b 交补全的假通道（不连服务器）；22「补进价」同一个通道
+///   -uiCostFillGoods                             H05：多登记一样没进价、账上 7 瓶的雪碧（22「补进价」）
 ///   -uiProductsFilter <标签> / -uiProductsQuery <字>  S25：11 进来先选好的标签、搜索框里的字
 ///   -uiMoreGoods                                 S17：多登记同前缀的面、几样牛奶、一个零价购物袋（见 `installSellExtras`）
 ///   -uiFixture scanner | scanner-login           扫码测试页（27a / 27b 的样子，S14）
@@ -388,6 +389,17 @@ extension UIFixture {
             if holds {
                 base.privates = [try ProductPrivate(productId: a.id, stockQty: 0, stockVer: 1),
                                  try ProductPrivate(productId: b.id, stockQty: -2, stockVer: 1)]
+            }
+            try db.applyBaseline(base)
+        }
+        if args.contains("-uiCostFillGoods") {
+            // H05：没进价、账上 7 瓶的正式商品（22「补进价」用；演示数据里的农夫山泉没进价但账上 −2）
+            let p = try Product(id: UUID(uuidString: "5EED0000-0000-4000-8000-0000000003B1")!, name: "雪碧 500ml", baseUnit: "瓶",
+                                priceFen: Fen(300))
+            var base = CatalogBaseline(products: [p], barcodes: [
+                try BarcodeRecord(barcode: "6902538000017", productId: p.id, packQty: 1, unitName: "瓶", packPriceFen: nil)])
+            if (try db.currentSession())?.holdsPrivateData ?? false {
+                base.privates = [try ProductPrivate(productId: p.id, stockQty: 7, stockVer: 3)]
             }
             try db.applyBaseline(base)
         }

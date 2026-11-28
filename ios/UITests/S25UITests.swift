@@ -156,6 +156,107 @@ final class S25UITests: XCTestCase {
         XCTAssertTrue(el(app, "page.productReview").exists, "没网留在这一页")
     }
 
+    // MARK: H05 补进价（T40）
+
+    private func back(_ app: XCUIApplication) {
+        app.buttons.matching(NSPredicate(format: "label == '返回'")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
+    }
+
+    /// 从 11「没进价」进雪碧（账上 7 瓶、没进价）→ 22 平均进价是能点的「没填 · 点这里填进价」→ 补进价：数量默认 7，填 ¥12.50 →
+    /// 存好回到 22，平均进价 ¥12.50（只读）→ 回 11，「没进价」少一样、雪碧不在里面了。大字模式（launch 默认）下入口和「存好」都点得到
+    func testCostFill22FromNoCostList() {
+        let app = launch(extra: ["-uiCostFillGoods", "-uiReviewOutcome", "applied", "-uiProductsFilter", "noCost"])
+        XCTAssertTrue(chip(app, "noCost").waitForExistence(timeout: 10))
+        XCTAssertEqual(chip(app, "noCost").label, "没进价 2", "农夫山泉 + 雪碧")
+        let sprite = row(app, "0000000003B1")
+        XCTAssertTrue(sprite.waitForExistence(timeout: 5))
+        sprite.buttons["products.row.edit"].tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+        let entry = el(app, "edit.fillCost")
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertFalse(el(app, "edit.averageCost").exists, "没进价时不是只读框")
+        XCTAssertEqual(entry.label, "平均进价没填，点这里填进价")
+        XCTAssertTrue(entry.isHittable)
+        XCTAssertGreaterThanOrEqual(entry.frame.height, 56)
+        shot(app, "h05-1-entry")
+        entry.tap()
+        XCTAssertTrue(el(app, "page.costFill").waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["costFill.counted"].value as? String, "7", "默认账上的数")
+        XCTAssertTrue(app.staticTexts["填了以后，之前没进价卖掉的那些也会补上成本"].exists)
+        let cost = app.textFields["costFill.cost"]
+        cost.tap()
+        cost.typeText("12.50")
+        el(app, "costFill.keyboardDone").tap()
+        let save = el(app, "costFill.save")
+        XCTAssertTrue(save.isHittable)
+        shot(app, "h05-2-form")
+        save.tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 10))
+        let avg = el(app, "edit.averageCost")
+        XCTAssertTrue(avg.waitForExistence(timeout: 5))
+        XCTAssertEqual(avg.label, "平均进价 12.50 元")
+        XCTAssertFalse(el(app, "edit.fillCost").exists, "填了以后照旧只读")
+        shot(app, "h05-3-saved")
+        back(app)
+        XCTAssertTrue(el(app, "page.products").waitForExistence(timeout: 5))
+        let n = NSPredicate(format: "label == %@", "没进价 1")
+        expectation(for: n, evaluatedWith: chip(app, "noCost"))
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(sprite.exists, "「没进价」里没有它了")
+        XCTAssertTrue(row(app, "000000000206").exists)
+    }
+
+    /// 最大辅助字号 + 大字模式：入口和「存好」都在屏幕里点得到；农夫山泉账上 −2，数量从 0 起；进价填 0 先问「进价是 0 元，确定吗？」，
+    /// 「再改改」留在这一页；没网络服务时（夹具）确认后只提示要联网
+    func testCostFillZeroAsksAndLargestText() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "home", "-uiRole", "family", "-uiLargeText", "on", "-uiRoute", "products",
+                               "-uiProductsFilter", "noCost",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let water = row(app, "000000000206")
+        XCTAssertTrue(water.waitForExistence(timeout: 10))
+        let edit = water.buttons["products.row.edit"]
+        reveal(app, edit)
+        edit.tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+        let entry = el(app, "edit.fillCost")
+        reveal(app, entry)
+        XCTAssertTrue(entry.isHittable, "最大字号下入口点得到")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(entry.frame))
+        shot(app, "h05-4-entry-largest")
+        entry.tap()
+        XCTAssertTrue(el(app, "page.costFill").waitForExistence(timeout: 5))
+        let counted = app.textFields["costFill.counted"]
+        reveal(app, counted)
+        XCTAssertEqual(counted.value as? String, "0", "账上 −2：从 0 起")
+        let plus = el(app, "costFill.counted.plus")
+        XCTAssertTrue(plus.isHittable)
+        plus.tap(); plus.tap()
+        XCTAssertEqual(counted.value as? String, "2")
+        let save = el(app, "costFill.save")
+        XCTAssertTrue(save.isHittable, "「存好」在屏幕底部固定，最大字号下也点得到")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(save.frame))
+        let cost = app.textFields["costFill.cost"]
+        reveal(app, cost)
+        cost.tap()
+        cost.typeText("0")
+        el(app, "costFill.keyboardDone").tap()
+        shot(app, "h05-5-form-largest")
+        save.tap()
+        XCTAssertTrue(app.alerts["进价是 0 元，确定吗？"].waitForExistence(timeout: 5))
+        shot(app, "h05-6-zero-confirm")
+        app.alerts.buttons["再改改"].tap()
+        XCTAssertTrue(el(app, "page.costFill").exists)
+        save.tap()
+        XCTAssertTrue(app.alerts["进价是 0 元，确定吗？"].waitForExistence(timeout: 5))
+        app.alerts.buttons["确定，是 0 元"].tap()
+        let err = el(app, "costFill.error")
+        XCTAssertTrue(err.waitForExistence(timeout: 5))
+        XCTAssertEqual(err.label, "要联网才能补进价，连上网再点")
+        XCTAssertTrue(el(app, "page.costFill").exists, "没网留在这一页")
+    }
+
     /// 收银员：没有商品页（入口按能力，硬塞路由也只出「用不了」）
     func testCashierHasNoProductsPage() {
         let app = launch(role: "cashier")
