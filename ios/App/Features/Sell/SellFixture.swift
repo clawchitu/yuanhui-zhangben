@@ -118,6 +118,19 @@ enum SellProbe {
                 "links=\(all.filter { $0.type == .barcodeLink }.count)", "openings=\(all.filter { $0.type == .opening }.count)"]
     }
 
+    /// sale_batch op 的 JSON 里各行某个字段，用「|」连起来（按 payload 里的行序）
+    static func lastOpField(_ json: Data?, line key: String) -> String {
+        guard let json, let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let payload = obj["payload"] as? [String: Any], let lines = payload["lines"] as? [[String: Any]] else { return "-" }
+        return lines.map { ($0[key] as? NSNumber).map { "\($0.int64Value)" } ?? "?" }.joined(separator: "|")
+    }
+
+    static func lastOpPaid(_ json: Data?) -> String {
+        guard let json, let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let payload = obj["payload"] as? [String: Any], let p = payload["paid_total_fen"] as? NSNumber else { return "-" }
+        return "\(p.int64Value)"
+    }
+
     static func describe(db: LocalDB, commits: Int) -> String {
         do {
             let sales = try db.entries().filter { $0.type == .sale }
@@ -139,7 +152,10 @@ enum SellProbe {
                     "lastBase=\(last.reduce(Int64(0)) { $0 + $1.qtyDelta })",
                     // S22a 强杀验收：最后一笔第一样商品的显示库存（基线 + 待传增减），对照服务器的库存看有没有重复扣
                     "lastStock=\(last.first.flatMap { try? db.displayStock($0.productId) }.map { String($0.qty) } ?? "-")",
-                    "pending=\((try? db.syncStatus().pendingCount) ?? -1)"]
+                    "pending=\((try? db.syncStatus().pendingCount) ?? -1)",
+                    // H04：outbox 里最后一条 sale_batch 各行的 unit_price_fen（本单改价发改后的价）和实收
+                    "opPrices=\(lastOpField(ops.last?.opJSON, line: "unit_price_fen"))",
+                    "opPaid=\(lastOpPaid(ops.last?.opJSON))"]
             return (base + registrationCounts(db)).joined(separator: ";")
         } catch {
             return "error=\(error)"

@@ -413,4 +413,171 @@ final class SellModelTests: XCTestCase {
         m.dismissNotice(seq: m.noticeSeq)
         XCTAssertNil(m.notice)
     }
+
+    // MARK: H04 本单临时改单价（黄总 11/28 第 3 项）
+
+    private func press(_ d: LinePriceModel, _ s: String) {
+        for ch in s { d.key(ch == "." ? .dot : .digit(Int(String(ch))!)) }
+    }
+
+    /// 改价：小计、合计变；记账后流水原价、outbox 的 unit_price_fen 都是改后的价；不发 product_edit、商品资料不变；
+    /// 优惠（Σ 原价 − Σ 实收）只来自抹零
+    func testLinePriceChangesTotalsAndCommitsTheOverriddenPrice() throws {
+        let m = try makeModel()
+        scan(m, Self.erguotou)
+        scan(m, Self.beer)
+        let erg = try XCTUnwrap(m.basket.lines.first { $0.barcode == Self.erguotou })
+        m.setUnitPrice(lineId: erg.id, 2000)
+        XCTAssertNil(m.notice, "没抹零：不出黄条")
+        let line = try XCTUnwrap(m.basket.lines.first { $0.id == erg.id })
+        XCTAssertEqual(SellModel.unitPriceFen(line), 2000)
+        XCTAssertEqual(SellModel.listedUnitPriceFen(line), 2500)
+        XCTAssertEqual(SellModel.lineAmountFen(line), 2000)
+        XCTAssertEqual(m.listTotalFen, 2600)
+        XCTAssertNil(m.discountFen, "行改价不算优惠")
+        // 再扫同一个码：并进改过价的那一行，保持改后的价
+        scan(m, Self.erguotou)
+        XCTAssertEqual(m.basket.lines.count, 2)
+        XCTAssertEqual(m.focusLine?.id, erg.id)
+        XCTAssertEqual(m.focusLine?.packCount, 2)
+        XCTAssertEqual(m.listTotalFen, 4600)
+        // 再抹零
+        m.applyDiscount(.paid(4500))
+        XCTAssertEqual(m.discountFen, 100)
+        let opsBefore = try m.db.allOutbox().count
+        XCTAssertTrue(m.commit())
+        let ops = try m.db.allOutbox()
+        XCTAssertEqual(ops.count, opsBefore + 1, "只多一条 sale_batch")
+        XCTAssertFalse(ops.contains { $0.type == .productEdit }, "不改商品资料")
+        let sale = try XCTUnwrap(ops.last)
+        XCTAssertEqual(sale.type, .saleBatch)
+        XCTAssertEqual(SellProbe.lastOpField(sale.opJSON, line: "unit_price_fen"), "2000|600")
+        XCTAssertEqual(SellProbe.lastOpPaid(sale.opJSON), "4500")
+        let sales = try m.db.entries().filter { $0.type == .sale }
+        XCTAssertEqual(sales.reduce(0) { $0 + $1.listAmountFen.raw }, 4600, "流水的原价按改后的价")
+        XCTAssertEqual(sales.reduce(0) { $0 + $1.amountFen.raw }, 4500)
+        XCTAssertEqual(try m.db.lookup(barcode: Self.erguotou)?.unitPrice(), Fen(2500), "商品卖价没变")
+        // 记账后清单清空，覆盖随行消失
+        scan(m, Self.erguotou)
+        XCTAssertEqual(m.listTotalFen, 2500)
+        XCTAssertFalse(try XCTUnwrap(m.focusLine).isPriceOverridden)
+    }
+
+    /// 改价后若抹过零：和改件数同一套规则，抹的零作废、出同一条黄条；价钱没变不动；之后可以再抹
+    func testLinePriceClearsTheDiscountWithTheSameNotice() throws {
+        let m = try makeModel()
+        scanDesign(m)
+        try m.setPaid(5300)
+        let erg = try XCTUnwrap(m.basket.lines.first { $0.barcode == Self.erguotou })
+        m.setUnitPrice(lineId: erg.id, 2500)
+        XCTAssertEqual(m.paidTotalFen, 5300, "价钱没变：抹零还在")
+        XCTAssertNil(m.notice)
+        m.setUnitPrice(lineId: erg.id, 2000)
+        XCTAssertEqual(m.notice, .paidCleared)
+        XCTAssertNil(m.discountFen)
+        XCTAssertEqual(m.paidTotalFen, 4850)
+        m.applyDiscount(.paid(4800))
+        XCTAssertEqual(m.discountFen, 50)
+        m.setUnitPrice(lineId: erg.id, nil)
+        XCTAssertEqual(m.notice, .paidCleared, "恢复原价也是价钱变了")
+        XCTAssertEqual(m.paidTotalFen, 5350)
+    }
+
+    /// 改价超上限：不改、出店里人看得懂的黄条，抹零不动
+    func testLinePriceOverLimitIsRejectedInPlainWords() throws {
+        let m = try makeModel()
+        scan(m, Self.beer)
+        scan(m, Self.beer)
+        try m.setPaid(1000)
+        let id = try XCTUnwrap(m.focusLine?.id)
+        m.setUnitPrice(lineId: id, Limits.maxFen + 1)
+        XCTAssertEqual(m.notice?.text, "加不进去：一件最多 ¥999999.99")
+        m.setUnitPrice(lineId: id, Limits.maxFen / 2 + 1)
+        XCTAssertEqual(m.notice?.text, "加不进去：这一行最多 ¥999999.99，少卖几件或分两单记")
+        XCTAssertEqual(m.listTotalFen, 1200, "篮子不变")
+        XCTAssertEqual(m.paidTotalFen, 1000, "抹零不动")
+        // 改到贴着上限，再扫一件按改后的价超单行金额上限
+        m.setUnitPrice(lineId: id, Limits.maxFen / 2)
+        XCTAssertEqual(scan(m, Self.beer), .unknown)
+        XCTAssertEqual(m.notice?.text, "加不进去：这一行最多 ¥999999.99，分两单记")
+        XCTAssertEqual(m.focusLine?.packCount, 2)
+    }
+
+    /// 收银员也能改（负责人定的 C）
+    func testCashierCanChangeLinePrice() throws {
+        let db = try LocalDB.inMemory()
+        try db.beginSession(try LocalSession(deviceId: UUID(), storeId: DemoSeed.storeId, role: .cashier, tokenRef: "t",
+                                             storeName: "元辉烟酒店", deviceLabel: "收银手机"))
+        try DemoSeed.install(into: db)
+        let m = SellModel(db: db)
+        scan(m, Self.erguotou)
+        m.setUnitPrice(lineId: try XCTUnwrap(m.focusLine?.id), 2000)
+        XCTAssertEqual(m.paidTotalFen, 2000)
+        XCTAssertTrue(m.commit())
+        let sale = try XCTUnwrap(try db.allOutbox().last { $0.type == .saleBatch })
+        XCTAssertEqual(SellProbe.lastOpField(sale.opJSON, line: "unit_price_fen"), "2000")
+    }
+
+    /// 改价面板：七折 / 多了 / 0 元先问一次，文案；改成卖价 = 恢复；「恢复原价」只在改过价时能按；超上限不让定
+    func testLinePriceModelAsksBelowSeventyOverAndZero() throws {
+        let m = try makeModel()
+        scan(m, Self.erguotou)   // 卖价 ¥25.00
+        let line = try XCTUnwrap(m.focusLine)
+        var d = LinePriceModel(basket: m.basket, line: line)
+        XCTAssertEqual(d.title, "这一单 牛栏山二锅头 500ml 卖多少钱一瓶")
+        XCTAssertEqual(d.listedFen, 2500)
+        XCTAssertFalse(d.canRestore)
+        XCTAssertFalse(d.canSubmit, "没输不让定")
+        press(d, "20")
+        XCTAssertEqual(d.lineFen, 2000)
+        XCTAssertEqual(d.submit(), .price(2000), "八折：不问")
+
+        d = LinePriceModel(basket: m.basket, line: line)
+        press(d, "17.5")
+        XCTAssertEqual(d.submit(), .price(1750), "恰好七折不问")
+        d = LinePriceModel(basket: m.basket, line: line)
+        press(d, "15")
+        XCTAssertNil(d.submit())
+        XCTAssertEqual(d.stage, .confirm(fen: 1500, kind: .below))
+        XCTAssertEqual(d.confirmDetail(1500, .below), "比卖价 ¥25.00 少了 ¥10.00，不到七折，是不是按错了？")
+        XCTAssertEqual(d.confirmTitle(1500, .below), "卖价 ¥25.00，\n这一单只卖 ¥15.00？")
+        d.refill()
+        XCTAssertEqual(d.stage, .input)
+        XCTAssertEqual(d.text, "")
+        press(d, "2")
+        XCTAssertNil(d.submit())
+        XCTAssertEqual(d.confirmDetail(200, .below), "比卖价 ¥25.00 少了一大半，是不是少按了一位？")
+        XCTAssertEqual(d.confirm(), .price(200))
+
+        d = LinePriceModel(basket: m.basket, line: line)
+        press(d, "250")
+        XCTAssertNil(d.submit())
+        XCTAssertEqual(d.stage, .confirm(fen: 25000, kind: .over))
+        XCTAssertEqual(d.confirmDetail(25000, .over), "比卖价 ¥25.00 多了 ¥225.00，是不是多按了一位？")
+
+        d = LinePriceModel(basket: m.basket, line: line)
+        press(d, "0")
+        XCTAssertNil(d.submit())
+        XCTAssertEqual(d.stage, .confirm(fen: 0, kind: .zero))
+        XCTAssertEqual(d.confirmTitle(0, .zero), "卖价是 0 元，确定吗？")
+        XCTAssertEqual(d.confirm(), .price(0))
+
+        d = LinePriceModel(basket: m.basket, line: line)
+        press(d, "25")
+        XCTAssertEqual(d.submit(), .restore, "改成卖价就是恢复原价")
+
+        d = LinePriceModel(basket: m.basket, line: line)
+        press(d, "999999999")
+        XCTAssertEqual(d.limitMessage, "一件最多 ¥999999.99")
+        XCTAssertFalse(d.canSubmit)
+        XCTAssertNil(d.submit())
+
+        // 改过价再开面板：输入框里是改后的价，「恢复原价」能按；七折仍对着卖价判断
+        m.setUnitPrice(lineId: line.id, 2000)
+        let changed = try XCTUnwrap(m.focusLine)
+        d = LinePriceModel(basket: m.basket, line: changed)
+        XCTAssertEqual(d.text, "20")
+        XCTAssertTrue(d.canRestore)
+        XCTAssertEqual(d.listedFen, 2500)
+    }
 }

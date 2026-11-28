@@ -75,23 +75,31 @@ final class DiscountModel {
 
     func key(_ k: Keypad.Key) {
         guard stage == .input else { return }
+        let t = Self.edited(text, k)
+        if t != text { text = t }
+    }
+
+    /// 自家键盘按一个键后输入框里的字（元，整数最多 9 位、小数最多 2 位；本单改价面板 §14 H04 也用它）
+    static func edited(_ text: String, _ k: Keypad.Key) -> String {
+        var text = text
         switch k {
         case .delete:
             if !text.isEmpty { text.removeLast() }
         case .dot:
-            if text.contains(".") { return }
+            if text.contains(".") { return text }
             text = text.isEmpty ? "0." : text + "."
         case .digit(let d):
             let parts = text.split(separator: ".", omittingEmptySubsequences: false)
             if parts.count == 2 {
-                if parts[1].count >= 2 { return }
+                if parts[1].count >= 2 { return text }
             } else if text == "0" {
                 text = ""
-            } else if text.count >= Self.maxIntegerDigits {
-                return
+            } else if text.count >= maxIntegerDigits {
+                return text
             }
             text += String(d)
         }
+        return text
     }
 
     func round(to fen: Int64) {

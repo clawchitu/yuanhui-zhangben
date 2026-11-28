@@ -7,6 +7,7 @@ import ShopCore
 /// - 扫到的码按 §14 S12-2 的合并键并进购物篮（同码再扫 = 那一行 +1）。清单是整单（§14 H03，黄总 11/28）：
 ///   最新扫的那一行在最上面（再扫已有的那一行也移到最上面），按扫的先后往下排（`displayLines`）。
 /// - 步进器减到 0、点「删」都删掉这一行（同一条路：抹的零作废）。
+/// - 点一行的单价可以本单临时改价（§14 H04）：只对这一单有效，改后的价当原价（不算优惠），抹的零同样作废。
 /// - 「收好钱了，记账」：`LocalDB.recordSale` 一个事务写批次、各行流水和 `sale_batch` op；成功后清空购物篮、
 ///   显示「记好了 ¥xx」（03d），停在卖出页。正在记账时和购物篮为空时再按都不会多记一笔。
 @MainActor @Observable
@@ -115,6 +116,8 @@ final class SellModel {
 
     static func lineAmountFen(_ l: Basket.Line) -> Int64 { (try? l.listAmount().raw) ?? 0 }
     static func unitPriceFen(_ l: Basket.Line) -> Int64 { (try? l.unitPrice().raw) ?? 0 }
+    /// 这一件的卖价（商品资料），改过价时「原 ¥x」显示它
+    static func listedUnitPriceFen(_ l: Basket.Line) -> Int64 { (try? l.listedUnitPrice().raw) ?? 0 }
 
     // MARK: - 动作
 
@@ -194,8 +197,34 @@ final class SellModel {
             if n <= 0 { order.removeAll { $0 == lineId } }
             clearPaidOverride()
         } catch {
-            show(.rejected(Self.limitReason(line.conversion, count: Int64(n)) ?? "超出上限"))
+            show(.rejected(Self.limitReason(line.conversion, count: Int64(n), unitPriceFen: Self.unitPriceFen(line)) ?? "超出上限"))
         }
+    }
+
+    /// 本单临时改某一行的单价（§14 H04，黄总 11/28 第 3 项）：只对这一单有效，不改商品资料、不发 `product_edit`；
+    /// nil = 恢复卖价。改后的价就当这一行的原价（口径 B，不算优惠）。价钱真变了时之前抹的零作废，和改件数同一套规则
+    /// （ShopCore 清掉实收，这里出同一条黄条，§14 S16-1）；之后可以再抹零。超上限不改、出黄条。
+    /// 收银员也能改（负责人定的 C，不加权限）
+    func setUnitPrice(lineId: UUID, _ fen: Int64?) {
+        guard basket.lines.contains(where: { $0.id == lineId }) else { return }
+        notice = nil
+        let hadPaid = basket.paidOverrideFen != nil
+        do {
+            try basket.setUnitPrice(lineId: lineId, fen.map(Fen.init))
+            if hadPaid, basket.paidOverrideFen == nil { show(.paidCleared) }
+        } catch {
+            show(.rejected(Self.priceLimitReason(fen ?? 0, count: count(lineId: lineId)) ?? "超出上限"))
+        }
+    }
+
+    /// 改成这个单价、这一行 `count` 件时会超哪条上限（店里人看得懂的话）；不超是 nil
+    static func priceLimitReason(_ fen: Int64, count: Int64) -> String? {
+        if fen > Limits.maxFen { return "一件最多 ¥\(Money.yuanString(Int(Limits.maxFen)))" }
+        let (amount, o) = fen.multipliedReportingOverflow(by: max(count, 1))
+        if o || amount > Limits.maxFen {
+            return "这一行最多 ¥\(Money.yuanString(Int(Limits.maxFen)))，少卖几件或分两单记"
+        }
+        return nil
     }
 
     /// 点这一行的「删」：直接删（不二次确认），和件数减到 0 走同一条路（抹的零作废、出黄条）
@@ -225,22 +254,23 @@ final class SellModel {
         let same = basket.lines.first {
             $0.conversion.product.id == conv.product.id && $0.packQty == conv.packQty
                 && $0.conversion.barcode.unitName == conv.barcode.unitName
-                && (try? $0.unitPrice()) == (try? conv.unitPrice())
+                && (try? $0.listedUnitPrice()) == (try? conv.unitPrice())   // 合并键看卖价，不看本单改价（§14 H04）
         }
         if same == nil, basket.lines.count >= Limits.maxSaleLines {
             return "一单最多 \(Limits.maxSaleLines) 样，先把这一单记了再扫"
         }
-        return Self.limitReason(conv, count: (same?.packCount ?? 0) + 1)
+        return Self.limitReason(conv, count: (same?.packCount ?? 0) + 1, unitPriceFen: same.map(Self.unitPriceFen))
     }
 
-    /// 一行买 `count` 件时会超哪条上限：件数、按基本单位的数量、这一行的金额
-    static func limitReason(_ conv: PackConversion, count: Int64) -> String? {
+    /// 一行买 `count` 件时会超哪条上限：件数、按基本单位的数量、这一行的金额（按这一行现在的单价，改过价按改后的价；
+    /// 不给就按卖价）
+    static func limitReason(_ conv: PackConversion, count: Int64, unitPriceFen: Int64? = nil) -> String? {
         if count > Limits.maxPackCount { return "这一样最多 \(Limits.maxPackCount) 件" }
         let (base, o1) = conv.packQty.multipliedReportingOverflow(by: count)
         if o1 || base > Limits.maxBaseQty {
             return "这一样最多 \(Limits.maxBaseQty) \(conv.product.baseUnit)"
         }
-        let price = (try? conv.unitPrice().raw) ?? 0
+        let price = unitPriceFen ?? (try? conv.unitPrice().raw) ?? 0
         let (amount, o2) = price.multipliedReportingOverflow(by: count)
         if o2 || amount > Limits.maxFen {
             return "这一行最多 ¥\(Money.yuanString(Int(Limits.maxFen)))，分两单记"
