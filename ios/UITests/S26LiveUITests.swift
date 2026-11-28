@@ -209,7 +209,7 @@ final class S26LiveUITests: XCTestCase {
         waitLabel(el(app, "count.notice"), contains: "「S26 红牛」存好了")
         // 5. 12b：还没数的只剩面包（账上 4 袋）
         XCTAssertTrue(el(app, "count.empty").waitForExistence(timeout: 10))
-        app.buttons["返回"].firstMatch.tap()
+        el(app, "count.left").tap()   // 黄总 11/28：按返回改成问「结束盘点吗」，12b 从顶上「还有 N 种」进
         XCTAssertTrue(el(app, "page.countList").waitForExistence(timeout: 10))
         XCTAssertEqual(el(app, "countList.title").label, "还有 1 种没数")
         XCTAssertTrue(el(app, "countList.0").label.contains("S26 面包") && el(app, "countList.0").label.contains("账上 4 袋"))
