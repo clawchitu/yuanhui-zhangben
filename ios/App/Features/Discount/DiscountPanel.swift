@@ -199,8 +199,8 @@ struct DiscountPanel: View {
     }
 }
 
-/// 18 上面一排三个快捷键：描边，选中时价签黄底。字号固定 24pt 粗体，金额长放不下时缩字
-private struct QuickKey: View {
+/// 18 上面一排三个快捷键：描边，选中时价签黄底。字号固定 24pt 粗体，金额长放不下时缩字（本单改价面板也用）
+struct QuickKey: View {
     let title: String
     let selected: Bool
     let action: () -> Void

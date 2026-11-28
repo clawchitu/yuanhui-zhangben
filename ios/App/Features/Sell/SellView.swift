@@ -20,6 +20,8 @@ struct SellView: View {
     @State private var torchOn = false
     @State private var showManual = false
     @State private var showDiscount = false
+    /// 正在本单改价的那一行（§14 H04）
+    @State private var priceLine: Basket.Line?
     @State private var fedFixture = false
     /// 量出来的：顶栏、结算条、清单最上面两行的高度。相机区按它们让出清单的高度
     @State private var modeBarHeight: CGFloat = 0
@@ -37,7 +39,7 @@ struct SellView: View {
     /// 推到手输条码页、抹零面板盖着时：相机停、扫码枪不接、扫到的码不收。
     /// 面板 / 手输页一关，`covered` 变回假：`HIDKeyCaptureView.isActive` 变真时当场 `reclaim()` 抢回第一响应者
     /// （不只靠键盘收起的通知），关掉后不点屏幕直接扣扳机照样进（§14 S14-4）
-    private var covered: Bool { showManual || showDiscount || model.registerCode != nil }
+    private var covered: Bool { showManual || showDiscount || priceLine != nil || model.registerCode != nil }
 
     /// 相机区上沿至少要在哪：顶栏 + 清单上留白 + 最上面两行（只有一行时就一行）+ 结算条。取景框收矮让出来，
     /// 前两行（刚扫的和上一件）整行露在结算条上面，不用滚，看得到这一单（§14 H03，取代 S16-13）。
@@ -96,6 +98,17 @@ struct SellView: View {
                           fixtureSubmit: fixture.discountSubmit) { outcome in
                 if let outcome { model.applyDiscount(outcome) }
                 showDiscount = false
+            }
+        }
+        // 本单改价（§14 H04）：只改这一单这一行，不改商品资料
+        .sheet(item: $priceLine) { line in
+            LinePricePanel(basket: model.basket, line: line, mode: .sell) { outcome in
+                switch outcome {
+                case .price(let p): model.setUnitPrice(lineId: line.id, p)
+                case .restore: model.setUnitPrice(lineId: line.id, nil)
+                case nil: break
+                }
+                priceLine = nil
             }
         }
         .onAppear {
@@ -176,7 +189,7 @@ struct SellView: View {
                         // 上留白放在锚点下面：滚回顶（scrollTo 锚点）时留白也露出来
                         VStack(spacing: Self.rowSpacing) {
                             ForEach(Array(model.displayLines.enumerated()), id: \.element.id) { i, line in
-                                BasketLineRow(line: line, model: model, isTop: i == 0)
+                                BasketLineRow(line: line, model: model, isTop: i == 0, onPrice: { priceLine = line })
                                     .background {
                                         // 换了一行到第 1 / 第 2 位时这个量高的视图是新插进来的，当场量一次（同高的行挪上来也量得到）
                                         if i == 0 {
@@ -297,6 +310,8 @@ struct BasketLineRow: View {
     let line: Basket.Line
     let model: SellModel
     var isTop = false
+    /// 点单价：本单改价（§14 H04）
+    var onPrice: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var stacked: Bool { typeSize.isAccessibilitySize }
@@ -317,6 +332,8 @@ struct BasketLineRow: View {
                     .padding(.trailing, stacked ? 10 : 0)
                 if !stacked { deleteButton }
             }
+            // 「删」的点按区伸进下一层的留白：重叠的那一小块归「删」，不归下面的单价按钮
+            .zIndex(1)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 4) {
                     stepper
@@ -345,19 +362,10 @@ struct BasketLineRow: View {
         .accessibilityIdentifier("sell.line")
     }
 
-    /// 右边一列：上面小字单价（下一步做成点了改价的按钮，先留好标识 `sell.price.<码>`），下面小计
+    /// 右边一列：上面小字单价（点了本单改价，§14 H04），下面小计
     private func amounts(label: Bool) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                // 辅助字号下这一小行用固定 15pt、整件码只写「每箱」：和步进器、小计、删挤在同一层，行不变高
-                Text(Self.caption(for: line, short: stacked))
-                    .font(stacked ? .system(size: 15) : TypeScale.secondary)
-                    .foregroundStyle(Tokens.Palette.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                PriceText(cents: Int(SellModel.unitPriceFen(line)), size: stacked ? 16 : 18, color: Tokens.Palette.ink2)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("sell.price.\(line.barcode)")
+            priceButton
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if label { Text("小计").font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2) }
                 FittingPrice(cents: subtotalFen, sizes: stacked ? [22, 18] : [26, 22, 18])
@@ -368,6 +376,50 @@ struct BasketLineRow: View {
         }
         .padding(.trailing, stacked ? 0 : 10)
     }
+
+    /// 单价做成按钮：带铅笔、下面一道虚线，看得出能点。改过价写「单价 ¥20.00（原 ¥35.00）」、单价换成朱红，一眼看出改过。
+    /// 点按区不小于 56pt：上下伸进行的留白和小计里（负留白，不撑高这一行，同「删」和步进器的做法）
+    private var priceButton: some View {
+        let unit = SellModel.unitPriceFen(line), listed = SellModel.listedUnitPriceFen(line)
+        let changed = line.isPriceOverridden
+        let small: CGFloat = stacked ? 16 : 18
+        return Button(action: onPrice) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                // 辅助字号下这一小行用固定 15pt、整件码只写「每箱」：和步进器、小计、删挤在同一层，行不变高
+                Text(Self.caption(for: line, short: stacked))
+                    .font(stacked ? .system(size: 15) : TypeScale.secondary)
+                    .foregroundStyle(Tokens.Palette.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                PriceText(cents: Int(unit), size: small, color: changed ? Tokens.Palette.sell : Tokens.Palette.ink2)
+                if changed {
+                    Text("（原 ¥\(Money.yuanString(Int(listed)))）")
+                        .font(stacked ? .system(size: 13) : TypeScale.number(15))
+                        .foregroundStyle(Tokens.Palette.ink2)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                Image(systemName: "pencil")
+                    .font(.system(size: stacked ? 13 : 15, weight: .bold))
+                    .foregroundStyle(Tokens.Palette.ink2)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Tokens.Palette.ink2).frame(height: 1.5).offset(y: 2)
+            }
+            .padding(.vertical, Self.priceOverhang)
+            .frame(minWidth: Tokens.Size.minHitTarget, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .padding(.vertical, -Self.priceOverhang)
+        .accessibilityLabel(changed
+            ? "单价 \(Money.yuanString(Int(unit))) 元，原价 \(Money.yuanString(Int(listed))) 元，改过价"
+            : "单价 \(Money.yuanString(Int(unit))) 元")
+        .accessibilityHint("点了改这一单的价")
+        .accessibilityIdentifier("sell.price.\(line.barcode)")
+    }
+
+    /// 单价按钮的点按区上下各伸出去的量：这一小行字最矮约 18pt（辅助字号下的固定小字），18 + 2 × 19 = 56pt
+    static let priceOverhang: CGFloat = 19
 
     /// 「单价」；整件码写明 1 件是几个（「每箱（24 罐）」）；已停用的商品照卖，标一句
     static func caption(for line: Basket.Line, short: Bool = false) -> String {

@@ -7,13 +7,22 @@ public struct Basket: Hashable, Sendable {
         public let id: UUID
         public let conversion: PackConversion
         public private(set) var packCount: Int64
+        /// 这一单临时改的单价（§14 H04，黄总 11/28 第 3 项）：只对这一单有效，不改商品资料；nil = 按卖价。
+        /// 改过的价就当这一行的原价（负责人定的口径 B：行改价不算优惠）：小计、合计、§5.1 分摊、`sale_batch` 的
+        /// `unit_price_fen` 都用它，「优惠」只来自整单抹零（服务器按 payload 的单价算原价，不回查商品卖价）
+        public private(set) var unitPriceOverrideFen: Fen?
 
         public var productId: UUID { conversion.product.id }
         public var barcode: String { conversion.barcode.barcode }
         public var name: String { conversion.product.name }
         public var unitName: String { conversion.barcode.unitName }
         public var packQty: Int64 { conversion.packQty }
-        public func unitPrice() throws -> Fen { try conversion.unitPrice() }
+        /// 这一件的卖价（商品资料里的价；整件码按整件价），不看本单改价
+        public func listedUnitPrice() throws -> Fen { try conversion.unitPrice() }
+        /// 这一单按多少钱一件卖：改过价用改后的价，否则卖价
+        public func unitPrice() throws -> Fen { try unitPriceOverrideFen ?? conversion.unitPrice() }
+        /// 这一行改过价（改后的价和卖价不同）
+        public var isPriceOverridden: Bool { unitPriceOverrideFen != nil }
         /// 小计 = 单价 × 件数（§5.0 单行上限）
         public func listAmount() throws -> Fen {
             Fen(try Limits.lineAmount(unitFen: try unitPrice().raw, packCount: packCount))
@@ -25,6 +34,16 @@ public struct Basket: Hashable, Sendable {
             self.id = id; self.conversion = conversion; self.packCount = packCount
         }
         fileprivate mutating func setCount(_ n: Int64) { packCount = n }
+        fileprivate mutating func setUnitPriceOverride(_ f: Fen?) { unitPriceOverrideFen = f }
+
+        /// 本单改价要不要再问一次（仿抹零的 §5.1 口径）：改成 0 元、低于卖价七折（`p × 10 < 卖价 × 7`）、
+        /// 或高于卖价。全整数比较。卖价本来就是 0、改回 0 不问
+        public func needsUnitPriceConfirmation(_ fen: Fen) throws -> Bool {
+            let listed = try listedUnitPrice()
+            if fen == listed { return false }
+            if fen == .zero || fen > listed { return true }
+            return try Checked.mul(fen.raw, 10) < Checked.mul(listed.raw, 7)
+        }
     }
 
     public private(set) var lines: [Line] = []
@@ -37,6 +56,8 @@ public struct Basket: Hashable, Sendable {
 
     /// 扫到一个码：合并键「商品 + 换算数量 + 这一件的卖价 + 单位名」全部相同（同码，或同一商品的另一个单件码）
     /// 就在那一行 +件数，否则新加一行（§14 S12-2）。同换算但价钱或叫法不同的两个整件码是两行、各收各的价。
+    /// 合并键用的是商品资料里的卖价（`PackConversion`），不看本单改价：那一行改过价，再扫同一个码照样并进那一行、
+    /// 数量 +1、保持改后的价（§14 H04）。
     /// 返回这一行的下标。加完后超出 §5.0 上限就拒，篮子不变。
     @discardableResult
     public mutating func add(_ conv: PackConversion, packCount: Int64 = 1, lineId: UUID = UUID()) throws -> Int {
@@ -63,11 +84,32 @@ public struct Basket: Hashable, Sendable {
         lines[index] = l
     }
 
+    /// 本单临时改某一行的单价（§14 H04）：只对这一单有效，不改商品资料。nil 或改成和卖价一样 = 恢复卖价。
+    /// 单价、单行金额按 §5.0 上限校验（同扫码、改件数，超了抛同样的 `invalid`，篮子不变）。
+    /// 价钱真变了时，之前抹的零作废（`paidOverrideFen` 清掉）：抹零是对着当时的原价定的（同 §14 S16-1；
+    /// 界面上由卖出页出黄条）。之后可以再抹零
+    public mutating func setUnitPrice(at index: Int, _ fen: Fen?) throws {
+        guard lines.indices.contains(index) else { throw invalid("没有这一行") }
+        var l = lines[index]
+        let before = try l.unitPrice()
+        let listed = try l.listedUnitPrice()
+        l.setUnitPriceOverride(fen == listed ? nil : fen)
+        try Self.validate(l)
+        lines[index] = l
+        if try l.unitPrice() != before { paidOverrideFen = nil }
+    }
+
+    public mutating func setUnitPrice(lineId: UUID, _ fen: Fen?) throws {
+        guard let i = lines.firstIndex(where: { $0.id == lineId }) else { throw invalid("没有这一行") }
+        try setUnitPrice(at: i, fen)
+    }
+
     public mutating func remove(at index: Int) { if lines.indices.contains(index) { lines.remove(at: index) } }
 
     public mutating func clear() { lines.removeAll(); paidOverrideFen = nil }
 
     /// 购物篮合并键（§14 S12-2；§5.5 的候选去重用同一个键）
+    /// 价钱取商品资料里的卖价（`PackConversion.unitPrice`），不取本单改价（§14 H04）
     struct MergeKey: Hashable {
         let productId: UUID
         let packQty: Int64

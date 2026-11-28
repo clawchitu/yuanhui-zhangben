@@ -206,6 +206,28 @@ describe("设计稿 10 的夹具", () => {
 });
 
 describe("口径的逐分用例", () => {
+  it("本单改价（§14 H04，口径 B）：行 unit_price_fen 不等于商品卖价也照收，list_amount 按行价，优惠只来自抹零；商品卖价不变", async () => {
+    const s = await setup();
+    const erg = await s.product({ price: 3500, name: "二锅头" });
+    const beer = await s.product({ price: 600, name: "啤酒" });
+    // 二锅头卖价 35.00，这一单改成 20.00；啤酒 2 × 6.00 不改。原价合计 3200，再抹零 0.50 → 实收 3150
+    const sale = saleOp([{ pid: erg, n: 1, price: 2000 }, { pid: beer, n: 2, price: 600 }], SH("2026-11-20T10:00:00"), 50);
+    expect(await s.send(sale.op)).toEqual([{ id: sale.op.id, status: "applied" }]);
+    const es = await allEntries(tdb, s.shop.storeId);
+    const line = (id: string) => es.find((e) => e.id === id)!;
+    expect(sale.entryIds.map((id) => Number(line(id).list_amount_fen))).toEqual([2000, 1200]);
+    // §5.1 按行价分摊：roundDiv(2000 × 3150, 3200) = 1969，roundDiv(1200 × 3150, 3200) = 1181，Σ = 3150
+    expect(sale.entryIds.map((id) => Number(line(id).amount_fen))).toEqual([1969, 1181]);
+    const b = await tdb.kysely.selectFrom("sale_batches").selectAll().where("store_id", "=", s.shop.storeId).where("id", "=", sale.batch_id).executeTakeFirstOrThrow();
+    expect([Number(b.list_total_fen), Number(b.paid_total_fen)]).toEqual([3200, 3150]);
+    expect(Number((await prod(s.shop.storeId, erg)).price_fen), "不回写商品卖价").toBe(3500);
+    const t = await s.get("/v1/reports/today", "ReportToday");
+    expect([t.sold_fen, t.discount_fen], "优惠 = Σ(list − amount) = 只有抹掉的 0.50，不含改价少收的 15.00").toEqual([3150, 50]);
+    const m = await s.get("/v1/reports/month", "ReportMonth");
+    expect(m.discount_fen).toBe(50);
+    await s.app.close();
+  });
+
   it("按批汇总（S05-12）：撤一行、整批撤、补记后撤销 → 每批原行之和 = paid_total_fen，冲销行落在撤销那天", async () => {
     const s = await setup();
     const a = await s.product({ price: 300, name: "a" });
