@@ -156,7 +156,7 @@ final class S26UITests: XCTestCase {
         shot(app, "12-offline")
     }
 
-    /// 12b：列出没数的（6 种，含账上 9 瓶的二锅头），「去数」直接填；「先到这里，结束盘点」离开
+    /// 12b：列出没数的（6 种，含账上 9 瓶的二锅头），「去数」直接填；「先到这里，结束盘点」离开（12b 从顶上「还有 N 种」进）
     func testList12bGoCount() {
         let app = launch(scan: nil)
         XCTAssertTrue(el(app, "count.left").waitForExistence(timeout: 10))
@@ -176,12 +176,33 @@ final class S26UITests: XCTestCase {
         press(app, "11")
         el(app, "count.save").tap()
         waitLabel(el(app, "count.left"), contains: "还有 5 种")
-        // 返回（等扫码时）→ 12b → 结束盘点
-        app.buttons["返回"].firstMatch.tap()
+        // 12b「先到这里，结束盘点」照样能离开
+        el(app, "count.left").tap()
         XCTAssertTrue(el(app, "page.countList").waitForExistence(timeout: 5))
         XCTAssertEqual(el(app, "countList.title").label, "还有 5 种没数")
         el(app, "countList.finish").tap()
         XCTAssertTrue(el(app, "page.count").waitForNonExistence(timeout: 5))
+    }
+
+    /// 黄总 11/28：等扫码时还有没数的，按返回直接问「结束盘点吗」（不再跳 12b 长列表）；「接着数」留下，「结束盘点」离开
+    func testBackAsksFinish() {
+        let app = launch(scan: nil)
+        XCTAssertTrue(el(app, "count.left").waitForExistence(timeout: 10))
+        app.buttons["返回"].firstMatch.tap()
+        let ok = el(app, "count.finish.ok")
+        XCTAssertTrue(ok.waitForExistence(timeout: 5), "返回直接弹确认")
+        XCTAssertFalse(el(app, "page.countList").exists, "不再跳 12b")
+        XCTAssertTrue(app.staticTexts["结束盘点吗？"].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "还有 6 种没数")).firstMatch.exists)
+        XCTAssertTrue(ok.isHittable && el(app, "count.finish.cancel").isHittable, "两个按钮都点得到")
+        shot(app, "12-back-confirm")
+        el(app, "count.finish.cancel").tap()
+        XCTAssertTrue(ok.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(el(app, "count.left").exists, "接着数：留在盘点页")
+        app.buttons["返回"].firstMatch.tap()
+        XCTAssertTrue(ok.waitForExistence(timeout: 5))
+        ok.tap()
+        XCTAssertTrue(el(app, "count.left").waitForNonExistence(timeout: 5), "结束盘点：离开盘点页")
     }
 
     /// 设置页「盘点」右边「11月 数了 5 种」从库里算；点进去是盘点页

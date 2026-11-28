@@ -8,7 +8,7 @@ import SwiftUI
 /// - 扫到（12a）：商品卡（账上还有 N）→「货架上实际数了几罐」+ 框 + 黄条「比账上少 1 罐」+ 自家数字键盘（没有小数点）
 ///   →「没错」/「存好，扫下一个」。相机区收起；扫码枪、手输换一个码就换一个商品（没存的数作废）。
 /// - 另一台手机这期间记了账：弹「账上现在是 N 罐，你数的还对吗」，「对，就是 X 罐」带新版本交，「再数一下」回去改。
-/// - 12b「还有 M 种没数」：点顶上的「还有 M 种」或等扫码时按返回进来；「去数」直接填，「接着扫码数」回来，「先到这里，结束盘点」离开。
+/// - 12b「还有 M 种没数」：点顶上的「还有 M 种」进来（等扫码时按返回改成直接问「结束盘点吗」）；「去数」直接填，「接着扫码数」回来，「先到这里，结束盘点」离开。
 ///   没数的按账上算，什么都不改。
 struct CountView: View {
     @Environment(AppModel.self) private var app
@@ -22,6 +22,8 @@ struct CountView: View {
     @State private var fedFixture = false
     @State private var started = false
     @State private var finishing = false
+    /// 返回时还有没数的：直接问「结束盘点吗？」（黄总 11/28：原来跳 12b 长列表，强哥以为出不去了）
+    @State private var askFinish: FinishAsk?
     private let fixture: SellFixture
 
     init(db: LocalDB, backend: CountBackend?, clock: @escaping () -> Date, fixture: SellFixture) {
@@ -31,7 +33,7 @@ struct CountView: View {
     }
 
     private var cardOpen: Bool { model.item != nil }
-    private var covered: Bool { showManual || model.showList || model.staleQuestion != nil }
+    private var covered: Bool { showManual || model.showList || model.staleQuestion != nil || askFinish != nil }
     /// 相机只在等扫码、页面没被盖住时开
     private var cameraOn: Bool { model.phase == .ready && !cardOpen && !covered }
 
@@ -75,6 +77,14 @@ struct CountView: View {
         .onChange(of: model.showList) { _, open in
             if !open, finishing { finishing = false; dismiss() }
         }
+        .confirmSheet(item: $askFinish, page: .count) { a in
+            ConfirmPanel(title: "结束盘点吗？",
+                         message: "还有 \(a.remaining) 种没数。数过的都已经记上了，没数的下次接着数。",
+                         confirmTitle: "结束盘点", cancelTitle: "接着数", mode: .neutral, confirmStyle: .dark, confirmImage: nil,
+                         confirmId: "count.finish.ok", cancelId: "count.finish.cancel",
+                         onConfirm: { askFinish = nil; dismiss() },
+                         onCancel: { askFinish = nil })
+        }
         .alert(model.staleQuestion ?? "", isPresented: Binding(get: { model.staleQuestion != nil }, set: { _ in })) {
             Button("对，就是 \(model.text.isEmpty ? "0" : model.text) \(model.item?.unit ?? "个")") { Task { await model.confirmStale() } }
             Button("再数一下", role: .cancel) { model.recount() }
@@ -105,13 +115,13 @@ struct CountView: View {
         }
     }
 
-    /// 返回：正在存的时候不理（等结果，问句不能没人看）；商品卡开着先关卡（没存的数作废）；等扫码时还有没数的先看 12b；否则离开
+    /// 返回：正在存的时候不理（等结果，问句不能没人看）；商品卡开着先关卡（没存的数作废）；等扫码时还有没数的先问「结束盘点吗」；否则离开
     private func back() {
         if model.phase == .submitting { return }
         if model.item != nil, !model.busy {
             model.close()
-        } else if model.phase == .ready, (model.progress?.remaining ?? 0) > 0 {
-            model.showList = true
+        } else if model.phase == .ready, let left = model.progress?.remaining, left > 0 {
+            askFinish = FinishAsk(remaining: left)
         } else {
             dismiss()
         }
@@ -375,3 +385,6 @@ struct CountListView: View {
         .padding(.vertical, 12)
     }
 }
+
+/// 返回时问「结束盘点吗」用：还有几种没数
+struct FinishAsk: Identifiable { let remaining: Int; var id: Int { remaining } }
