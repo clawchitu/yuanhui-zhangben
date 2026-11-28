@@ -423,6 +423,28 @@ final class S16UITests: XCTestCase {
         listRows(app).map { r in r.staticTexts.allElementsBoundByIndex.map(\.label).first { $0.count > 1 } ?? "" }
     }
 
+    /// 清单往下滚了以后再扫一样：清单自动回到顶部，新扫的那一行整行可见（Codex #84 r1 必须修 1）。
+    /// 每 4 秒喂一个码：1 秒啤酒、5 秒二锅头、9 秒长名茅台、13 秒方便面；第 3 样进来后把清单滚到底，等第 4 样
+    func testNewScanScrollsListBackToTop() {
+        let app = launch(["-uiLongName", "-uiScanGap", "4",
+                          "-uiScan", [Self.beer, Self.erguotou, Self.long, Self.noodle].joined(separator: ",")])
+        waitItems(app, 3)
+        let basket = el(app, "sell.basket")
+        func visible(_ r: XCUIElement) -> Bool {
+            r.frame.minY >= basket.frame.minY - 0.5 && r.frame.maxY <= basket.frame.maxY + 0.5
+        }
+        basket.swipeUp()
+        wait("滚下去了：最上面那一行（茅台）不再整行可见") { !visible(listRows(app)[0]) }
+        XCTAssertEqual(el(app, "sell.itemCount").label, "一共 3 件", "滚完时第 4 样还没进来（时序前提）")
+        waitItems(app, 4)
+        wait("新扫的方便面在最上面、整行可见") {
+            let rows = listRows(app)
+            return rows.first.map { visible($0) && $0.staticTexts["康师傅红烧牛肉面"].exists } ?? false
+        }
+        XCTAssertTrue(app.buttons["sell.delete.\(Self.noodle)"].isHittable, "新扫那一行的「删」能点")
+        shot(app, "scroll-back-to-top")
+    }
+
     /// 连扫 3 样 → 3 行都在、最新的在最上面；再扫第 1 样 → 它到最上面、数量 2；点第 2 行的「删」→ 剩 2 行、合计对
     func testWholeOrderListNewestFirstRescanAndDelete() {
         let (beer, erg, noodle) = ("青岛啤酒 500ml", "牛栏山二锅头 500ml", "康师傅红烧牛肉面")
