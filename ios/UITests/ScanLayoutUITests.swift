@@ -122,6 +122,10 @@ final class ScanLayoutUITests: XCTestCase {
         el(app, "stockIn.hideKeypad").tap()
         XCTAssertTrue(holding.waitForExistence(timeout: 3), "收起键盘回到商品卡，取景框仍压暗")
         XCTAssertEqual(el(app, "stockIn.total").label, "¥144.00")
+        for id in ["stockIn.total", "stockIn.entryLine"] {
+            XCTAssertTrue(w.contains(el(app, id).frame), "填好后 \(id) 整块在屏幕内")
+            XCTAssertLessThanOrEqual(el(app, id).frame.maxY, el(app, "stockIn.commit").frame.minY, "填好后 \(id) 在按钮上方")
+        }
         el(app, "stockIn.commit").tap()
         XCTAssertTrue(el(app, "stockIn.empty").waitForExistence(timeout: 5), "确认后回到空态")
         wait("压暗去掉") { !holding.exists }

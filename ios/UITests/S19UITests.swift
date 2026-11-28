@@ -141,22 +141,32 @@ final class S19UITests: XCTestCase {
     /// 标准 / 大字 / 最大辅助字号、管不管保质期（啤酒管，内容最长）都看
     func testBlueCardNotCoveredByCommit() {
         let sizes = ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"]
-        for code in [Self.colaPack, Self.beerPack] {
+        for (code, filled) in [(Self.colaPack, false), (Self.beerPack, false), (Self.colaPack, true), (Self.beerPack, true)] {
             for size in sizes {
                 for large in ["on", "off"] {
                     let app = XCUIApplication()
+                    // filled：数量、进价都填了（-uiStockField none 停在商品卡态），蓝卡多出「入账…」「平均进价…」两行（Codex #82 r1）
+                    let fill = filled ? ["-uiStockQty", "5", "-uiStockCost", "48", "-uiStockField", "none"] : []
                     app.launchArguments = ["-uiFixture", "home", "-uiLargeText", large, "-uiProbe", "-uiRoute", "stockIn",
-                                           "-UIPreferredContentSizeCategoryName", size, "-uiScan", code]
+                                           "-UIPreferredContentSizeCategoryName", size, "-uiScan", code] + fill
                     app.launch()
-                    let ctx = "\(code) \(size) 大字\(large)"
+                    let ctx = "\(code) \(size) 大字\(large) \(filled ? "填好" : "没填")"
                     let commit = el(app, "stockIn.commit"), total = el(app, "stockIn.total")
                     XCTAssertTrue(commit.waitForExistence(timeout: 15), ctx)
                     XCTAssertTrue(total.waitForExistence(timeout: 5), ctx)
                     XCTAssertTrue(app.staticTexts["每箱进价"].exists, "标签改成「每箱进价」 \(ctx)")
-                    XCTAssertEqual(total.label, "¥0.00", ctx)
-                    XCTAssertTrue(app.frame.contains(total.frame), "合计整块在屏幕内 \(ctx)")
-                    XCTAssertLessThanOrEqual(total.frame.maxY, commit.frame.minY, "合计在按钮上方、不被挡 \(ctx)")
-                    XCTAssertTrue(total.isHittable, "合计看得见 \(ctx)")
+                    XCTAssertEqual(total.label, filled ? "¥240.00" : "¥0.00", ctx)
+                    var lines = [total]
+                    if filled {
+                        let entry = el(app, "stockIn.entryLine"), average = el(app, "stockIn.average")
+                        XCTAssertTrue(entry.exists && average.exists, "填好后蓝卡有入账、平均进价两行 \(ctx)")
+                        lines += [entry, average]
+                    }
+                    for e in lines {
+                        XCTAssertTrue(app.frame.contains(e.frame), "\(e.identifier) 整块在屏幕内 \(ctx)")
+                        XCTAssertLessThanOrEqual(e.frame.maxY, commit.frame.minY, "\(e.identifier) 在按钮上方、不被挡 \(ctx)")
+                        XCTAssertTrue(e.isHittable, "\(e.identifier) 看得见 \(ctx)")
+                    }
                     XCTAssertTrue(commit.isHittable && app.frame.contains(commit.frame), "确认入库在屏幕内 \(ctx)")
                     if size.hasSuffix("CategoryL") {
                         // 取景框往下沉、收矮让地方：不用滚就看得见整个进价框
@@ -164,7 +174,7 @@ final class S19UITests: XCTestCase {
                         XCTAssertTrue(scroll.frame.contains(cost.frame), "标准字号下进价框整块露出来 \(ctx) \(cost.frame) \(scroll.frame)")
                     }
                     let shot = XCTAttachment(screenshot: app.screenshot())
-                    shot.name = "06a-bluecard-\(code)-\(size)-\(large)"
+                    shot.name = "06a-bluecard-\(code)-\(size)-\(large)\(filled ? "-filled" : "")"
                     shot.lifetime = .keepAlways
                     add(shot)
                     app.terminate()
