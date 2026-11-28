@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # S25 联调（商品列表、改商品、待确认补全）：本机临时 Postgres（SCRAM、TCP）+ 本机服务端 + 一台模拟器跑 S25LiveUITests。
-# 用法：scripts/s25-live.sh <UDID>（先 build-for-testing 到 ${DD}，默认 /tmp/yh-s25-dd）
+# 用法：scripts/s25-live.sh <UDID>（先 build-for-testing 到 ${DD}，默认 /tmp/yh-s25-dd；端口可用 PGPORT / API_PORT 换，默认 55465 / 8815）
 # 做的事：建临时库 → 迁移（跑两遍，第二遍应「没有新的迁移」）→ 建店「E2E-S25-<时间>」和家用号 → 起服务端 →
 # s25-seed.ts 以另一台手机 B 的身份铺商品后断网 → testA（11 的数和接口一致、22 改价、22b 真服务器 stale 后补全、自动建的先填价挂码、
-# 不卖了）→ testB（重开扫两个单件码 + 整箱码用新价；扫停用的照卖）→ 服务器上读补全记成什么 → s25-seed.ts --check（B 再联网拿到新价……）→ 停服务端、删库、删临时目录（REVIEW.md 12.6）。
+# 不卖了）→ testB（重开扫两个单件码 + 整箱码用新价；扫停用的照卖）→ testC（H05：没进价、卖过 2 瓶的雪碧在 22 补进价）→ 服务器上读补全、补进价记成什么 → s25-seed.ts --check（B 再联网拿到新价……）→ 停服务端、删库、删临时目录（REVIEW.md 12.6）。
 # 测试进程自己以另一台手机的身份调报表接口核对。口令随机生成，只在环境变量里，不写文件、不打印。
 set -euo pipefail
 export LC_ALL=en_US.UTF-8   # 不设的话 Postgres 启动时报「postmaster became multithreaded during startup」
@@ -14,7 +14,7 @@ PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@16/bin}"
 here="$(cd "$(dirname "$0")" && pwd)"
 server="${here}/../../server"
 work=$(mktemp -d /tmp/yh-s25-live.XXXXXX)
-pgport=55465; port=8815
+pgport="${PGPORT:-55465}"; port="${API_PORT:-8815}"
 pgpw=$(openssl rand -hex 16); pw=$(openssl rand -hex 12)
 export PGPASSWORD="${pgpw}"
 user="e2e-s25-$(date +%H%M%S)"
@@ -72,12 +72,15 @@ run() {
 set +e
 run testA_listEditReviewArchive; rc=$?
 run testB_scanUsesNewPrice; rc2=$?
+run testC_costFill; rc4=$?
 set -e
 log "写后读：$(readdb)"
 log "服务器上 白象 / 自动建的：$(psql -c "SELECT string_agg(name || ' needs_review=' || needs_review || ' price=' || price_fen, '; ') FROM products WHERE store_id = '${sid}' AND (name LIKE '%白象%' OR name LIKE '%散装%')")"
 log "服务器上补全记成：$(psql -c "SELECT string_agg(e.type || ' qty_delta=' || e.qty_delta || ' unit_cost=' || coalesce(e.unit_cost_fen::text,'null'), '; ') FROM entries e JOIN products p ON p.store_id = e.store_id AND p.id = e.product_id WHERE e.store_id = '${sid}' AND p.name LIKE '%白象%'")"
+log "服务器上 雪碧（补进价）：$(psql -c "SELECT 'stock_qty=' || stock_qty || ' stock_value_fen=' || stock_value_fen || ' cost_known=' || cost_known || ' last_cost_fen=' || coalesce(last_cost_fen::text,'null') || ' needs_review=' || needs_review || ' track_expiry=' || track_expiry || ' shelf_life_months=' || coalesce(shelf_life_months::text,'null') FROM products WHERE store_id = '${sid}' AND name LIKE '%雪碧%'")"
+log "服务器上 雪碧的流水：$(psql -c "SELECT string_agg(e.type || ' qty_delta=' || e.qty_delta || ' amount=' || e.amount_fen || ' cogs=' || e.cogs_fen || ' value_delta=' || e.value_delta_fen || ' unit_cost=' || coalesce(e.unit_cost_fen::text,'null') || ' cost_missing=' || e.cost_missing || ' cost_fix_entry=' || (e.cost_fix_entry_id IS NOT NULL), '; ' ORDER BY e.seq) FROM entries e JOIN products p ON p.store_id = e.store_id AND p.id = e.product_id WHERE e.store_id = '${sid}' AND p.name LIKE '%雪碧%'")"
 set +e
 log "B 再联网核对：$(node "${here}/s25-seed.ts" --check 2>&1)"; rc3=${PIPESTATUS[0]}
 set -e
-log "退出码 testA=${rc} testB=${rc2} check=${rc3}"
-if [[ ${rc} -ne 0 || ${rc2} -ne 0 || ${rc3} -ne 0 ]]; then log "服务端日志最后 30 行："; tail -30 "${work}/server.log" | cut -c1-400; exit 1; fi
+log "退出码 testA=${rc} testB=${rc2} testC=${rc4} check=${rc3}"
+if [[ ${rc} -ne 0 || ${rc2} -ne 0 || ${rc4} -ne 0 || ${rc3} -ne 0 ]]; then log "服务端日志最后 30 行："; tail -30 "${work}/server.log" | cut -c1-400; exit 1; fi

@@ -229,6 +229,8 @@ struct EditProductView: View {
     @Bindable var edit: EditProductModel
     @FocusState private var focus: Field?
     enum Field: Hashable { case name, price }
+    /// 点了「没填 · 点这里填进价」：进「补进价」（T40、H05）
+    @State private var fillingCost = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -302,6 +304,9 @@ struct EditProductView: View {
             }
         }
         .background(Tokens.Palette.paper.ignoresSafeArea())
+        .navigationDestination(isPresented: $fillingCost) { CostFillLoader(detail: edit.detail) }
+        // 补完进价回来：重读这个商品，平均进价显示新值
+        .onChange(of: fillingCost) { _, on in if !on { Task { await edit.reloadDetail() } } }
         .alert("卖价是 0 元，确定吗？", isPresented: Binding(get: { edit.confirmZeroPrice }, set: { if !$0 { edit.cancelZeroPrice() } })) {
             Button("确定，就卖 0 元") { save(confirmedZero: true) }
             Button("再改改", role: .cancel) { edit.cancelZeroPrice() }
@@ -362,8 +367,29 @@ struct EditProductView: View {
         }
         let cost = VStack(alignment: .leading, spacing: 6) {
             Text("平均进价").font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
-            ReadOnlyYuan(text: edit.averageCostText)
-                .accessibilityIdentifier("edit.averageCost")
+            if edit.canFillCost {
+                // 进价没填：换成一眼看得出能点的实线框（黄总 11/28 反馈第 1 项）；填了以后照旧只读
+                Button { focus = nil; fillingCost = true } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pencil").font(.system(size: 22, weight: .bold)).accessibilityHidden(true)
+                        Text("没填 · 点这里填进价").font(TypeScale.body.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(Tokens.Palette.ink)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: max(80, Tokens.Size.minHitTarget), alignment: .leading)
+                    .background(Tokens.Palette.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                    .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.ink, lineWidth: 2.5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressDimStyle())
+                .accessibilityLabel("平均进价没填，点这里填进价")
+                .accessibilityIdentifier("edit.fillCost")
+            } else {
+                ReadOnlyYuan(text: edit.averageCostText)
+                    .accessibilityIdentifier("edit.averageCost")
+            }
         }
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 14) { price; cost }
