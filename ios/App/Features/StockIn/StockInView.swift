@@ -158,10 +158,6 @@ struct StockInView: View {
                     }
                     // 上下留白（14 + 10）一起算进去
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { cardEssentialHeight = $0 + 24 }
-                    if let p = model.problem {
-                        Text(p).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.sell)
-                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("stockIn.problem")
-                    }
                     if model.showsExpiry { expirySection }
                 }
                 .padding(.horizontal, 20)
@@ -172,6 +168,13 @@ struct StockInView: View {
             .accessibilityIdentifier("stockIn.scroll")
             // 蓝卡钉在滚动区外、「确认入库」上面：任何字号下都整块看得见，不会被按钮挡住半截（黄总 11/28 测试反馈）
             VStack(spacing: 0) {
+                // 记不上的原因（例如没填进价）跟着钉在底部，点了「确认入库」一定看得见
+                if let p = model.problem {
+                    Text(p).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.sell)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("stockIn.problem")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20).padding(.top, 6)
+                }
                 blueCardView(compact: true)
                     .dynamicTypeSize(...DiscountPanel.labelCap)
                     .padding(.horizontal, 20)

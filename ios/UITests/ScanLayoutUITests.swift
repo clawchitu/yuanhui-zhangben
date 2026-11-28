@@ -107,6 +107,7 @@ final class ScanLayoutUITests: XCTestCase {
         } else {
             XCTAssertFalse(app.buttons["sell.torch"].isHittable, "相机区收起")
         }
+
         // 「－ 数量 ＋」：从 1 加到 3
         let stepper = el(app, "stockIn.stepper")
         XCTAssertEqual(stepper.value as? String, "1")
@@ -142,13 +143,14 @@ final class ScanLayoutUITests: XCTestCase {
         assertCameraArea(app, compact: true, mayYield: true, "进货商品卡（大字关）")
     }
 
-    /// 「重新扫」（取消）后恢复识别
+    /// 「重新扫」（取消）后恢复识别；大字模式下相机区收起过的也回来（黄总 11/28 收起规则）
     func testStockInCancelRestoresTheCamera() {
         let app = launch("stockIn", ["-uiScan", Self.colaPack])
         XCTAssertTrue(el(app, "scanner.holding").waitForExistence(timeout: 10))
         el(app, "stockIn.rescan").tap()
         XCTAssertTrue(el(app, "stockIn.empty").waitForExistence(timeout: 3))
         XCTAssertFalse(el(app, "scanner.holding").exists)
+        wait("相机区回来") { el(app, "scanner.viewfinder").isHittable && app.buttons["sell.torch"].isHittable }
     }
 
     // MARK: 卖出页
