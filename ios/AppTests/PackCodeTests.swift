@@ -164,6 +164,7 @@ final class PackCodeTests: XCTestCase {
         XCTAssertEqual(m.baseUnit, "箱")
         for c in "60" { m.priceKey(.digit(c.wholeNumberValue!)) }
         m.goMore()
+        XCTAssertEqual(m.step, .more, "进货入口走到 04b")
         m.qtyText = "2"
         m.cost = YuanInput("48")
         let conv = try XCTUnwrap(m.saveMore())

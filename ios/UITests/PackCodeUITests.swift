@@ -252,6 +252,14 @@ final class PackCodeUITests: XCTestCase {
         standalone.tap()
         XCTAssertTrue(el(app, "newProduct.wholePack").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["newProduct.unit.箱"].isSelected, "单位预置「箱」")
+        XCTAssertFalse(app.buttons["newProduct.save"].exists, "从进货进来必须走完 04b")
+        keys(app, "60")
+        let more = app.buttons["newProduct.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(el(app, "newProduct.qty").waitForExistence(timeout: 5), "进到 04b")
+        XCTAssertTrue(app.staticTexts["货架上现在有几箱"].exists, "04b 按箱问数量")
+        XCTAssertTrue(app.staticTexts["进价（每箱）"].exists, "04b 按箱问进价")
     }
 
     /// 码已经挂成别的商品的整箱码（夹具模拟另一台手机刚挂上）：「这箱单独卖」只提示去那个商品里删，留在 05、不挪
