@@ -290,15 +290,17 @@ final class ReviewProductModel {
         trackExpiry = p.trackExpiry
     }
 
-    static let maxCounted = 9999
-    /// 「现在店里有几个」的默认值：账上的数，负数按 0，最多 9999（步进器上限）
-    static func defaultCounted(_ stockQty: Int64?) -> Int { Int(min(Int64(maxCounted), max(0, stockQty ?? 0))) }
+    /// 数到的数最多 9,999,999（§5.0 基本单位数量上限）：只管键盘能填多大、「多一个」能点到哪，不截默认值
+    static let maxCounted = Int(Limits.maxBaseQty)
+    /// 「现在店里有几个」的默认值：账上的数，负数按 0，**不截断**（截了等于把库存改小，PR #86 必须修 1）
+    static func defaultCounted(_ stockQty: Int64?) -> Int { Int(max(0, stockQty ?? 0)) }
 
     /// 数量框用键盘改：只留数字，空着算 0，超过上限按上限
     var countedText: String {
         get { "\(counted)" }
         set {
-            let digits = String(newValue.filter(\.isASCII).filter(\.isNumber).prefix(5))
+            // 最多 7 位（9,999,999）
+            let digits = String(newValue.filter(\.isASCII).filter(\.isNumber).prefix(7))
             counted = min(Self.maxCounted, Int(digits) ?? 0)
         }
     }

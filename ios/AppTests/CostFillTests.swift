@@ -65,20 +65,55 @@ final class CostFillTests: XCTestCase {
         XCTAssertFalse(EditProductModel(db: cashier, detail: d, storeLowDefault: 3).canFillCost)
     }
 
-    /// 「现在店里有几瓶」默认账上的数；负库存按 0 起；键盘只认数字，上限 9999
+    /// 「现在店里有几瓶」默认账上的数（不截断）；负库存按 0 起；键盘只认数字，最多 7 位（§5.0 的 9,999,999）
     func testDefaultCountIsBookQty() throws {
         let db = try makeDB()
         XCTAssertEqual(try fill(db, try sprite(db, stock: 7), nil).counted, 7)
         XCTAssertEqual(try fill(db, water, nil).counted, 0, "农夫山泉账上 −2：从 0 起")
         XCTAssertEqual(ReviewProductModel.defaultCounted(nil), 0)
-        XCTAssertEqual(ReviewProductModel.defaultCounted(123_456), 9999)
+        XCTAssertEqual(ReviewProductModel.defaultCounted(123_456), 123_456, "账上多少就是多少，不截")
+        XCTAssertEqual(ReviewProductModel.maxCounted, 9_999_999)
         let m = try fill(db, water, nil)
         m.countedText = "12a"
         XCTAssertEqual(m.counted, 12)
         m.countedText = ""
         XCTAssertEqual(m.counted, 0)
         m.countedText = "123456"
-        XCTAssertEqual(m.counted, 9999)
+        XCTAssertEqual(m.counted, 123_456, "6 位照收")
+        m.countedText = "9999999"
+        XCTAssertEqual(m.counted, 9_999_999)
+        m.countedText = "123456789"
+        XCTAssertEqual(m.counted, 1_234_567, "键盘最多 7 位")
+    }
+
+    /// PR #86 必须修 1：账上 12000 瓶，只填进价就存 → 交的 counted_qty 是 12000，不是 9999（截了会把库存改小）
+    func testLargeBookQtyNotTruncated() async throws {
+        let db = try makeDB()
+        let id = try sprite(db, stock: 12000, ver: 3)
+        let fake = S25Tests.FakeBackend()
+        let m = try fill(db, id, fake.backend)
+        XCTAssertEqual(m.counted, 12000)
+        XCTAssertEqual(m.countedText, "12000")
+        m.cost = YuanInput("1")
+        await m.confirm(offline: false)
+        XCTAssertEqual(m.phase, .done)
+        XCTAssertEqual(fake.submitted.first?.countedQty, 12000)
+        XCTAssertEqual(fake.submitted.first?.baseQty, 12000)
+    }
+
+    /// 同上，22b 待确认补全：默认数量也不截（主干原来就不截）
+    func testReviewLargeBookQtyNotTruncated() async throws {
+        let db = try makeDB()
+        let id = UUID()
+        try Self.put(db, id, stock: 12000, ver: 4, needsReview: true)
+        let fake = S25Tests.FakeBackend()
+        let m = ReviewProductModel(db: db, detail: try XCTUnwrap(try db.productDetail(id)), backend: fake.backend)
+        XCTAssertEqual(m.purpose, .review)
+        XCTAssertEqual(m.counted, 12000)
+        m.cost = YuanInput("1")
+        await m.confirm(offline: false)
+        XCTAssertEqual(m.phase, .done)
+        XCTAssertEqual(fake.submitted.first?.countedQty, 12000)
     }
 
     // MARK: 提交

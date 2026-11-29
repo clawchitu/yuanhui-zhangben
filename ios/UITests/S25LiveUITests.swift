@@ -97,7 +97,7 @@ final class S25LiveUITests: XCTestCase {
         waitLabel(el(app, "products.chip.lowStock"), "快没货 \(low)")
         waitLabel(el(app, "products.chip.expiring"), "快过期 \(exp)")
         waitLabel(el(app, "products.chip.needsReview"), "待确认 2")
-        waitLabel(el(app, "products.chip.all"), "全部 6")
+        waitLabel(el(app, "products.chip.all"), "全部 7")
         shot(app, "11-live")
         log("11：\(el(app, "products.chip.all").label)、\(el(app, "products.chip.lowStock").label)、\(el(app, "products.chip.expiring").label)、\(el(app, "products.chip.needsReview").label)")
 
@@ -171,7 +171,7 @@ final class S25LiveUITests: XCTestCase {
         app.launchArguments = ["-uiAPIBase", base, "-uiLargeText", "on", "-uiRoute", "products", "-uiProductsFilter", "noCost"]
         app.launch()
         XCTAssertTrue(el(app, "page.products").waitForExistence(timeout: 20))
-        waitLabel(el(app, "products.chip.noCost"), "没进价 1")
+        waitLabel(el(app, "products.chip.noCost"), "没进价 2")
         editRow(app, name: "S25 雪碧 500ml")
         XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 10))
         let entry = el(app, "edit.fillCost")
@@ -189,6 +189,38 @@ final class S25LiveUITests: XCTestCase {
         waitLabel(avg, "平均进价 2.50 元")
         log("22 补进价：\(avg.label)")
         shot(app, "h05-live-saved")
+        app.buttons.matching(NSPredicate(format: "label == '返回'")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
+        XCTAssertTrue(el(app, "page.products").waitForExistence(timeout: 10))
+        waitLabel(el(app, "products.chip.noCost"), "没进价 1")
+        log("11：\(el(app, "products.chip.noCost").label)")
+    }
+
+    /// H05 管保质期：B 期初 10 盒没填进价（一个 10 盒的批次）的光明酸奶，补进价每盒 3.00 并把数量从 10 改成 7（少 3）→
+    /// 服务器批次按差额扣到 7、不重复建（s25-live.sh 用 psql 读批次核对），22 平均进价 ¥3.00，「没进价」清零
+    func testD_costFillTrackedLowerCount() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiAPIBase", base, "-uiLargeText", "on", "-uiRoute", "products", "-uiProductsFilter", "noCost"]
+        app.launch()
+        XCTAssertTrue(el(app, "page.products").waitForExistence(timeout: 20))
+        waitLabel(el(app, "products.chip.noCost"), "没进价 1")
+        editRow(app, name: "S25 光明酸奶")
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 10))
+        el(app, "edit.fillCost").tap()
+        XCTAssertTrue(el(app, "page.costFill").waitForExistence(timeout: 10))
+        let counted = app.textFields["costFill.counted"]
+        XCTAssertEqual(counted.value as? String, "10", "默认账上的数")
+        // 少 3 盒：按三下「少一盒」（键盘填数由 CostFillTests 覆盖）
+        for _ in 0..<3 { el(app, "costFill.counted.minus").tap() }
+        typeYuan(app, "costFill.cost", "3")
+        el(app, "costFill.keyboardDone").tap()
+        XCTAssertEqual(counted.value as? String, "7")
+        shot(app, "h05-live-tracked-form")
+        el(app, "costFill.save").tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 30))
+        let avg = el(app, "edit.averageCost")
+        XCTAssertTrue(avg.waitForExistence(timeout: 20), el(app, "costFill.error").exists ? el(app, "costFill.error").label : "没回到只读")
+        waitLabel(avg, "平均进价 3.00 元")
+        log("22 补进价（管保质期，10 → 7）：\(avg.label)")
         app.buttons.matching(NSPredicate(format: "label == '返回'")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
         XCTAssertTrue(el(app, "page.products").waitForExistence(timeout: 10))
         waitLabel(el(app, "products.chip.noCost"), "没进价 0")

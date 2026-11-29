@@ -217,7 +217,7 @@ describe("补进价：不是待确认的商品发 product_review_complete（方�
     const r = review(pid, 10, 200, await ver(shop.storeId, pid), { expiry_date: "2027-02-01" });
     expect(await send(r)).toEqual([{ id: r.id, status: "applied" }]);
     const lots = await lotsOf(shop.storeId, pid);
-    expect(lots.map((l) => [l.source_entry_id === r.payload.entry_id, l.qty_in, l.qty_left])).toEqual([[true, 10, 10], [false, 10, 10]]) // 按到期日排，旧批次没到期日排后;
+    expect(lots.map((l) => [l.source_entry_id === r.payload.entry_id, l.qty_in, l.qty_left])).toEqual([[true, 10, 10], [false, 10, 10]]); // 按到期日排，旧批次没到期日排后
     await app.close();
   });
 

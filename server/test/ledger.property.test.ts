@@ -485,7 +485,8 @@ async function assertLate(storeId: string) {
  * L1 qty_left ≥ 0、qty_in ≥ 0。
  * L2 来源流水存在、同一商品、不是冲销行，类型是进货 / 期初（没填进价的期初可能记成 count）。
  * L3 lot_moves：流水存在、同一商品。数量 > 0 的（扣批次）是原始的卖出或盘亏（count 且 qty_delta < 0），一条流水扣的合计 ≤ 它的数量；
- *    或补进价（非待确认商品的 product_review_complete）的 opening：它按批次和数到的数的差额扣，不受流水数量约束；
+ *    或补进价（product_review_complete 且商品原本不是待确认，这个世界里商品都是非 quick 登记的）的 opening：
+ *    它按批次和数到的数的差额扣，不受流水数量约束；别的 opening 一律不许扣批次。
  *    数量 < 0 的（加批次，§14 T6）是原始的盘盈（count 且 qty_delta > 0）或卖出的冲销行，一条流水只加一个批次、加的数 ≤ 它的数量。
  * L4 handle_ver = 对这个批次 applied 的 expiry_dispose + lot_snooze 个数（普通卖出、撤销重开都不改它）。
  * L5 关闭原因：voided ⇔ 来源流水已撤销且关闭时还没被处理；disposed ⇒ 最近一次处理（payload.handle_ver 最大的那个 applied expiry_dispose）
@@ -495,13 +496,20 @@ async function assertLate(storeId: string) {
  */
 async function assertLots(storeId: string) {
   const k = tdb.kysely;
-  const [lots, moves, entries, ops] = await Promise.all([
+  const [lots, moves, entries, ops, reviewOps, upserts] = await Promise.all([
     k.selectFrom("stock_lots").selectAll().where("store_id", "=", storeId).execute(),
     k.selectFrom("lot_moves").selectAll().where("store_id", "=", storeId).execute(),
-    k.selectFrom("entries").select(["id", "product_id", "type", "qty_delta", "reverses_entry_id", "voided_at"]).where("store_id", "=", storeId).execute(),
+    k.selectFrom("entries").select(["id", "op_id", "product_id", "type", "qty_delta", "reverses_entry_id", "voided_at"]).where("store_id", "=", storeId).execute(),
     k.selectFrom("ops").select(["type", "payload", "status"]).where("store_id", "=", storeId).where("type", "in", ["expiry_dispose", "lot_snooze"]).where("status", "=", "applied").execute(),
+    k.selectFrom("ops").select("id").where("store_id", "=", storeId).where("type", "=", "product_review_complete").where("status", "=", "applied").execute(),
+    k.selectFrom("ops").select("payload").where("store_id", "=", storeId).where("type", "=", "product_upsert").where("status", "=", "applied").execute(),
   ]);
   const entry = new Map(entries.map((e) => [e.id, e]));
+  // 补进价的 opening：由 applied 的 product_review_complete 记下，且商品当初是完整登记的（quick 登记的才是待确认）
+  const reviewOpIds = new Set(reviewOps.map((o) => o.id));
+  const quick = new Set(upserts.map((o) => o.payload as { product_id: string; quick?: boolean }).filter((p) => p.quick).map((p) => p.product_id.toLowerCase()));
+  const isCostFill = (e: { type: string; op_id: string; product_id: string | null; reverses_entry_id: string | null }) =>
+    e.type === "opening" && e.reverses_entry_id === null && reviewOpIds.has(e.op_id) && e.product_id !== null && !quick.has(e.product_id);
   const movedBy = new Map<string, number>();
   const addedBy = new Set<string>();
   for (const m of moves) {
@@ -510,8 +518,11 @@ async function assertLots(storeId: string) {
     expect(m.qty, "L3：lot_moves 数量 ≠ 0").not.toBe(0);
     expect(e && l && e.product_id === l.product_id, `L3：lot_move ${m.entry_id} → ${m.lot_id} 的流水或批次不对`).toBe(true);
     if (m.qty > 0) {
-      expect(e!.reverses_entry_id === null && (e!.type === "sale" || e!.type === "opening" || (e!.type === "count" && e!.qty_delta < 0)), `L3：扣批次的不是原始卖出 / 盘亏 / 补进价（${e!.type}）`).toBe(true);
-      if (e!.type === "opening") continue;
+      expect(e!.reverses_entry_id === null && (e!.type === "sale" || isCostFill(e!) || (e!.type === "count" && e!.qty_delta < 0)), `L3：扣批次的不是原始卖出 / 盘亏 / 补进价（${e!.type}）`).toBe(true);
+      if (e!.type === "opening") {
+        coverage.set("补进价扣批次", (coverage.get("补进价扣批次") ?? 0) + 1);
+        continue;
+      }
       movedBy.set(m.entry_id, (movedBy.get(m.entry_id) ?? 0) + m.qty);
     } else {
       const gain = e!.reverses_entry_id === null && e!.type === "count" && e!.qty_delta > 0;
@@ -529,6 +540,7 @@ async function assertLots(storeId: string) {
     const ctx = `批次 ${l.id}`;
     expect(l.qty_left >= 0 && l.qty_in >= 0, `L1：${ctx} qty_left ${l.qty_left}`).toBe(true);
     const src = entry.get(l.source_entry_id);
+    if (src !== undefined && isCostFill(src)) coverage.set("补进价建差额批次", (coverage.get("补进价建差额批次") ?? 0) + 1);
     expect(src !== undefined && src.product_id === l.product_id && src.reverses_entry_id === null && ["stock_in", "opening", "count"].includes(src.type), `L2：${ctx} 的来源流水`).toBe(true);
     const handled = ops.map((o) => ({ type: o.type, p: o.payload as P })).filter((o) => o.p.lot_id.toLowerCase() === l.id);
     expect(l.handle_ver, `L4：${ctx} 的 handle_ver`).toBe(handled.length);
@@ -690,7 +702,7 @@ describe("数据库层性质测试（I1–I8，§3.3）", () => {
       { numRuns: RUNS, examples: [[LOT_EXAMPLE], [LATE_EXAMPLE], [T6_EXAMPLE]] },
     );
     console.log(`性质测试：${runs} 组，op 第一次结果 applied ${applied} / 其余 ${rejected}；流水 ${JSON.stringify(Object.fromEntries(coverage))}`);
-    const must = ["sale冲销", "stock_in冲销", "opening冲销", "cost_fix", "cost_fix冲销", "cost_adjust", "count", "count冲销", "expire_loss", "expire_loss冲销", "supplier_return", "supplier_return冲销", "被补记的卖出", "时钟校正", "迟到补偿", "批次", "批次disposed", "批次voided", "批次处理后重开或推迟", "lot_moves", "盘盈加批次", "撤销迟到卖出加批次", "迟到进货补进价", "迟到进货补进价且库存为正", "迟到卖出", "迟到卖出（管保质期）", "count:applied", "count:stale", "product_review_complete:applied", "product_review_complete:stale", "expiry_dispose:applied", "expiry_dispose:stale", "lot_snooze:applied", "lot_snooze:stale"];
+    const must = ["sale冲销", "stock_in冲销", "opening冲销", "cost_fix", "cost_fix冲销", "cost_adjust", "count", "count冲销", "expire_loss", "expire_loss冲销", "supplier_return", "supplier_return冲销", "被补记的卖出", "时钟校正", "迟到补偿", "批次", "批次disposed", "批次voided", "批次处理后重开或推迟", "lot_moves", "盘盈加批次", "撤销迟到卖出加批次", "迟到进货补进价", "迟到进货补进价且库存为正", "迟到卖出", "迟到卖出（管保质期）", "count:applied", "count:stale", "product_review_complete:applied", "product_review_complete:stale", "补进价扣批次", "补进价建差额批次", "expiry_dispose:applied", "expiry_dispose:stale", "lot_snooze:applied", "lot_snooze:stale"];
     for (const k of must) expect(coverage.get(k) ?? 0, `生成器没有覆盖到 ${k}`).toBeGreaterThan(0);
     expect(runs).toBeGreaterThanOrEqual(RUNS);
     // 序列不能退化成全被拒：大部分 op 真的写进了库
