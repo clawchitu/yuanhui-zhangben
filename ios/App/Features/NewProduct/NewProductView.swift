@@ -86,7 +86,11 @@ struct NewProductView: View {
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: $showPack) {
             LinkPackView(db: model.db, barcode: model.barcode, mode: model.mode, pendingCount: pendingCount,
-                         product: suggestedProduct, fixture: fixture) { conv in
+                         product: suggestedProduct, fixture: fixture,
+                         onStandalone: model.offersWholePack ? { unit in
+                             model.sellAsWholePack(unit: unit)
+                             showPack = false
+                         } : nil) { conv in
                 onDone(.linked(conv))
             }
         }
@@ -196,6 +200,7 @@ struct NewProductView: View {
                         if model.canLinkPack && model.mode != .neutral {
                             packButton
                         }
+                        if model.wholePack { wholePackBox }
                     }
                     // 名称标签和卖价标签一样封顶（SE + 最大辅助字号下省出一行名称的高度，见 PR #43）
                     label(model.nameLabel)
@@ -439,6 +444,36 @@ struct NewProductView: View {
         }
         .buttonStyle(PressDimStyle())
         .accessibilityIdentifier("newProduct.pack")
+    }
+
+    /// 这箱单独卖（§14 H09）：说清代价，单位可改
+    private var wholePackBox: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("这一\(model.baseUnit)单独当一个商品卖。卖这一\(model.baseUnit)不扣单瓶的库存，两边各记各的")
+                .font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("newProduct.wholePack")
+            HStack(spacing: 8) {
+                ForEach(LinkPackModel.units, id: \.self) { u in
+                    let on = model.baseUnit == u
+                    Button { model.setWholePackUnit(u) } label: {
+                        Text(u).font(.system(size: 24, weight: on ? .bold : .medium))
+                            .foregroundStyle(on ? .white : Tokens.Palette.ink)
+                            .frame(maxWidth: .infinity, minHeight: 56)
+                            .background(on ? Tokens.Palette.ink : Tokens.Palette.card, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(on ? Tokens.Palette.ink : Tokens.Palette.line, lineWidth: 2))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("单位 \(u)")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("newProduct.unit.\(u)")
+                }
+            }
+            .dynamicTypeSize(...DiscountPanel.labelCap)
+        }
+        .padding(12)
+        .background(Tokens.Palette.tagTint, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 
     private var priceField: some View {
@@ -709,6 +744,11 @@ struct NewProductView: View {
             if let w = fixture.warnDays { model.warnDays = w }
         }
         if fixture.pack { showPack = true }
+        // 模拟另一台手机刚把这个码挂成了别的商品的整箱码（同步下来了）：-uiPackTakenBy <那个商品的单件码>
+        if let owner = fixture.takenBy, let c = try? model.db.lookup(barcode: owner),
+           let link = try? PackLink(barcode: model.barcode, productId: c.product.id, unitName: "条", packQty: 10, packPriceFen: nil) {
+            _ = try? model.db.linkPack(link)
+        }
         #endif
     }
 }
@@ -732,5 +772,6 @@ struct NewProductFixture: Equatable, Sendable {
     /// 05「选一个」页的相机权限（夹具强制，不弹系统询问）和开页后喂的码（`-uiPickScan`）
     var camera: CameraAccess?
     var pickScan: ScannerFeed?
+    var takenBy: String?
     static let none = NewProductFixture()
 }

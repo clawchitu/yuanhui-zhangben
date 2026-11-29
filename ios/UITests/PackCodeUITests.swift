@@ -199,4 +199,60 @@ final class PackCodeUITests: XCTestCase {
         XCTAssertTrue(el(app, "scanner.manual").isHittable)
         shot(app, "h08-4-largest")
     }
+
+    // MARK: H09 这箱单独卖
+
+    /// 05「不是哪个商品的整箱，这箱单独卖」→ 回到 04a：单位预置「箱」（可改）、写明代价；填 ¥60 存好 → 卖出按 1 件（1 箱）
+    func testWholePackSoldAsOwnProduct() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "home", "-uiRole", "family", "-uiLargeText", "on", "-uiProbe", "-uiRoute", "sell",
+                               "-uiScan", Self.newPack, "-uiHoldDone"]
+        app.launch()
+        XCTAssertTrue(el(app, "page.newProduct").waitForExistence(timeout: 15))
+        app.buttons["newProduct.pack"].tap()
+        XCTAssertTrue(el(app, "page.linkPack").waitForExistence(timeout: 5))
+        let standalone = app.buttons["linkPack.standalone"]
+        XCTAssertTrue(standalone.waitForExistence(timeout: 5))
+        XCTAssertEqual(el(app, "linkPack.standaloneCost").label, "单独卖的话，卖这一箱不扣单瓶的库存，两边各记各的")
+        shot(app, "h09-1-standalone")
+        standalone.tap()
+        XCTAssertTrue(el(app, "page.newProduct").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "newProduct.wholePack").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["newProduct.unit.箱"].isSelected, "单位预置「箱」")
+        app.buttons["newProduct.unit.条"].tap()
+        XCTAssertTrue(app.buttons["newProduct.unit.条"].isSelected, "可改")
+        app.buttons["newProduct.unit.箱"].tap()
+        keys(app, "60")
+        shot(app, "h09-2-register")
+        app.buttons["newProduct.save"].tap()
+        XCTAssertTrue(el(app, "page.sell").waitForExistence(timeout: 5))
+        XCTAssertEqual(el(app, "sell.total").label, "60.00 元")
+        app.buttons["sell.commit"].tap()
+        XCTAssertTrue(el(app, "sell.done").waitForExistence(timeout: 5))
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, ledger(app)["batches"] != "1" { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        let l = ledger(app)
+        XCTAssertEqual(l["lastBase"], "-1", "按 1 件（1 箱）扣它自己的库存")
+        XCTAssertEqual(l["upserts"], "1")
+        XCTAssertEqual(l["links"], "0", "没挂成整箱码")
+    }
+
+    /// 码已经挂成别的商品的整箱码（夹具模拟另一台手机刚挂上）：「这箱单独卖」只提示去那个商品里删，留在 05、不挪
+    func testWholePackTakenShowsNotice() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "home", "-uiRole", "family", "-uiLargeText", "on", "-uiRoute", "sell",
+                               "-uiScan", Self.newPack, "-uiPackTakenBy", "6901028075862"]
+        app.launch()
+        XCTAssertTrue(el(app, "page.newProduct").waitForExistence(timeout: 15))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))   // 等查名称回来、夹具把码挂上
+        app.buttons["newProduct.pack"].tap()
+        let standalone = app.buttons["linkPack.standalone"]
+        XCTAssertTrue(standalone.waitForExistence(timeout: 5))
+        standalone.tap()
+        let notice = el(app, "linkPack.standaloneNotice")
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertEqual(notice.label, "这个码现在是「中华（硬）」的整箱码，要单独卖先去「中华（硬）」里删掉")
+        XCTAssertTrue(el(app, "page.linkPack").exists)
+        shot(app, "h09-3-taken")
+    }
 }

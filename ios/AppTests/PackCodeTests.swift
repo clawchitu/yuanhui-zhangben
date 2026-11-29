@@ -122,4 +122,53 @@ final class PackCodeTests: XCTestCase {
         d.type(Self.newPack)
         XCTAssertNil(d.pick(), "卖出等默认不收没登记的码")
     }
+
+    // MARK: H09 这箱单独卖
+
+    /// 05「这箱单独卖」→ 04a：单位用 05 上选的（默认箱，可改），这个码是新商品的单件码；product_upsert 带 base_unit；扫它按 1 件卖
+    func testWholePackRegistersAsOwnProduct() throws {
+        let db = try makeDB()
+        let m = NewProductModel(db: db, barcode: Self.newPack, mode: .sell, quick: false, canLinkPack: true)
+        XCTAssertTrue(m.offersWholePack)
+        m.sellAsWholePack(unit: "箱")
+        m.applyLookup(.found(name: "青岛啤酒 整箱", unit: "罐"))
+        XCTAssertEqual(m.baseUnit, "箱", "查到的规格不盖掉单独卖选的单位")
+        XCTAssertEqual(m.priceLabel, "这一箱卖多少钱")
+        m.setWholePackUnit("提"); XCTAssertEqual(m.baseUnit, "提")
+        m.setWholePackUnit("斤"); XCTAssertEqual(m.baseUnit, "提", "只认箱 / 条 / 提 / 盒")
+        m.setWholePackUnit("箱")
+        for c in "60" { m.priceKey(.digit(c.wholeNumberValue!)) }
+        let conv = try XCTUnwrap(m.saveBasic())
+        XCTAssertEqual(conv.packQty, 1)
+        XCTAssertEqual(conv.product.baseUnit, "箱")
+        XCTAssertNotEqual(conv.product.id, beer)
+        let upsert = try XCTUnwrap(try db.pendingOps().last { $0.type == .productUpsert })
+        let payload = try XCTUnwrap((try JSONSerialization.jsonObject(with: upsert.opJSON) as? [String: Any])?["payload"] as? [String: Any])
+        XCTAssertEqual(payload["base_unit"] as? String, "箱")
+        XCTAssertEqual(payload["barcode"] as? String, Self.newPack)
+        XCTAssertTrue(try db.pendingOps().filter { $0.type == .barcodeLink }.isEmpty, "不挂整箱码")
+        let sell = SellModel(db: db, registration: .full)
+        XCTAssertEqual(sell.handle(Scan(code: Self.newPack, source: .gun)), .known)
+        let line = try XCTUnwrap(sell.basket.lines.first)
+        XCTAssertEqual(line.packQty, 1)
+        XCTAssertEqual(SellModel.unitPriceFen(line), 6000)
+        XCTAssertEqual(line.productId, conv.product.id, "卖这一箱不扣青岛啤酒单罐的库存")
+    }
+
+    /// 码已经挂成别的商品的整箱码（另一台手机刚挂上、同步下来了）：提示去那个商品里删，不自动挪；04a 存不进去时同一句话
+    func testWholePackTakenMessage() throws {
+        let db = try makeDB()
+        XCTAssertNil(LinkPackModel.takenMessage(db, Self.newPack))
+        XCTAssertEqual(LinkPackModel.takenMessage(db, Self.beerPack), "这个码现在是「青岛啤酒 500ml」的整箱码，要单独卖先去「青岛啤酒 500ml」里删掉")
+        XCTAssertEqual(LinkPackModel.takenMessage(db, Self.beerUnit), "这个码现在是「青岛啤酒 500ml」的单件码，已经登记过了")
+        let m = NewProductModel(db: db, barcode: Self.newPack, mode: .sell, quick: false, canLinkPack: true)
+        m.sellAsWholePack(unit: "箱")
+        _ = try db.linkPack(try PackLink(barcode: Self.newPack, productId: beer, unitName: "箱", packQty: 24, packPriceFen: nil))
+        for c in "60" { m.priceKey(.digit(c.wholeNumberValue!)) }
+        XCTAssertNil(m.saveBasic())
+        XCTAssertEqual(m.error, "这个码现在是「青岛啤酒 500ml」的整箱码，要单独卖先去「青岛啤酒 500ml」里删掉")
+        XCTAssertEqual(try db.lookup(barcode: Self.newPack)?.product.id, beer, "没挪")
+        XCTAssertFalse(NewProductModel(db: db, barcode: "6999999999999", mode: .sell, quick: true, canLinkPack: true).offersWholePack,
+                       "收银员 04c 没有 05，也没有单独卖")
+    }
 }

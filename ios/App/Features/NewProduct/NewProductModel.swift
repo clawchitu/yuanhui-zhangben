@@ -185,6 +185,8 @@ final class NewProductModel {
     private var nameEdited = false
     /// 基本单位：查到的规格里有就用，否则「个」（`product_edit` 以后能改）
     private(set) var baseUnit = "个"
+    /// 「这箱单独卖」（§14 H09）：这个码当新商品自己的单件码（pack_qty = 1），基本单位预置「箱」，可改
+    private(set) var wholePack = false
     var price = YuanInput() { didSet { error = nil; confirmZeroPrice = false } }
 
     // 04b
@@ -238,7 +240,26 @@ final class NewProductModel {
         }
     }
 
-    var priceLabel: String { quick ? "卖多少钱（看价签）" : "卖多少钱" }
+    var priceLabel: String {
+        if wholePack { return "这一\(baseUnit)卖多少钱" }
+        return quick ? "卖多少钱（看价签）" : "卖多少钱"
+    }
+
+    /// 05 上能不能选「这箱单独卖」：能挂整箱码的（家用）才进得了 05
+    var offersWholePack: Bool { canLinkPack }
+
+    /// 05「不是哪个商品的整箱，这箱单独卖」回到这里：单位用 05 上选的（默认「箱」）
+    func sellAsWholePack(unit: String) {
+        wholePack = true
+        baseUnit = unit
+        error = nil
+    }
+
+    /// 单独卖时改单位（箱 / 条 / 提 / 盒）
+    func setWholePackUnit(_ unit: String) {
+        guard wholePack, LinkPackModel.units.contains(unit) else { return }
+        baseUnit = unit
+    }
 
     /// 从进货进来：新商品必须走完 04b（S19），所以第一步没有「存好，接着卖」
     var offersQuickSave: Bool { mode != .stock }
@@ -273,7 +294,7 @@ final class NewProductModel {
         switch r {
         case .found(let n, let unit):
             lookup = .found
-            if let unit, !unit.isEmpty { baseUnit = unit }
+            if let unit, !unit.isEmpty, !wholePack { baseUnit = unit }
             if !nameEdited || name.isEmpty {
                 autoName = n
                 name = n
@@ -363,7 +384,8 @@ final class NewProductModel {
         do {
             return try db.registerProduct(try make(), quick: quick)
         } catch {
-            self.error = "没存上：\(SellModel.describe(error))"
+            // 码已经被挂上了（另一台手机刚挂、同步下来了）：说清楚是谁的，不挪（§14 H09）
+            self.error = LinkPackModel.takenMessage(db, barcode) ?? "没存上：\(SellModel.describe(error))"
             return nil
         }
     }
@@ -435,6 +457,14 @@ final class LinkPackModel {
     }
 
     var canSave: Bool { product != nil && (packQty ?? 0) >= 2 && problem == nil }
+
+    /// 这个码现在已经是谁的码（同步下来了别的手机挂的）：「这箱单独卖」不自动挪（§14 H09、§4.4）。空着返回 nil
+    static func takenMessage(_ db: LocalDB, _ code: String) -> String? {
+        guard let c = try? db.lookup(barcode: code) else { return nil }
+        let n = c.product.name
+        return c.barcode.isPack ? "这个码现在是「\(n)」的整箱码，要单独卖先去「\(n)」里删掉"
+                                : "这个码现在是「\(n)」的单件码，已经登记过了"
+    }
 
     func save() -> PackConversion? {
         guard canSave, let p = product, let q = packQty else { return nil }
