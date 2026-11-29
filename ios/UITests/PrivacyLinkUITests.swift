@@ -23,11 +23,16 @@ final class PrivacyLinkUITests: XCTestCase {
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "点了以后系统浏览器到前台", file: file, line: line)
         // 打开的是隐私政策地址（夹具没有服务 → 默认地址；带 -uiAPI 桩 → 服务器下发的地址）
         // 底栏地址条平时只显示域名，点一下进编辑态，地址框里才是完整 URL（没网也一样）
-        let bar = safari.descendants(matching: .any)["TabBarItemTitle"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 15), "Safari 地址条", file: file, line: line)
-        bar.tap()
+        // Safari 刚到前台时底栏会重排一两次（CI 上见过「地址条先出现、点的时候又找不到」，main f43eae3 全量）：
+        // 每次重新取地址条、等它能点再点，点完没进编辑态就再来，最多 15 秒
         let field = safari.textFields["URL"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "Safari 地址框", file: file, line: line)
+        let deadline = Date().addingTimeInterval(15)
+        while !field.exists, Date() < deadline {
+            let bar = safari.descendants(matching: .any)["TabBarItemTitle"]
+            if bar.waitForExistence(timeout: 2), bar.isHittable { bar.tap() }
+            _ = field.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "Safari 地址框", file: file, line: line)
         XCTAssertTrue((field.value as? String ?? "").contains(expect),
                       "打开的是隐私政策地址：\(field.value ?? "")", file: file, line: line)
         // 回到 App：还停在设置页，没有推进占位页
