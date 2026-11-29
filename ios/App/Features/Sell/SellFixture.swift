@@ -93,6 +93,7 @@ extension SellFixture {
         if UIFixture.value(for: "-uiNewMode", in: args) == "stock" { n.mode = .stock }
         // 05「选一个」页：-uiPickScan 码,码（开页 1.5 秒后当扫码枪喂，两码间隔 -uiPickGap 秒，默认 3）
         n.camera = f.camera
+        n.takenBy = UIFixture.value(for: "-uiPackTakenBy", in: args)
         if let codes = UIFixture.value(for: "-uiPickScan", in: args) {
             n.pickScan = FakeScanner(codes: codes.split(separator: ",").map(String.init), source: .gun,
                                      gap: UIFixture.value(for: "-uiPickGap", in: args).flatMap(TimeInterval.init) ?? 3, delay: 1.5)

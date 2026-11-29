@@ -11,10 +11,14 @@ struct LinkPackView: View {
     let fixture: NewProductFixture
     /// 从改商品页「加整箱码」进来（§14 H08）：商品固定是那一样，没有「换一个」
     let lockProduct: Bool
+    /// 「不是哪个商品的整箱，这箱单独卖」（§14 H09，只有从 04a 进来才有）：交回 05 上选的单位
+    let onStandalone: ((String) -> Void)?
+    @State private var standaloneNotice: String?
     let onDone: (PackConversion) -> Void
 
     init(db: LocalDB, barcode: String, mode: ShopMode, pendingCount: Int?, product: Product?,
-         fixture: NewProductFixture = .none, lockProduct: Bool = false, onDone: @escaping (PackConversion) -> Void) {
+         fixture: NewProductFixture = .none, lockProduct: Bool = false, onStandalone: ((String) -> Void)? = nil,
+         onDone: @escaping (PackConversion) -> Void) {
         let m = LinkPackModel(db: db, barcode: barcode, mode: mode, product: product)
         #if DEBUG
         if let u = fixture.packUnit { m.unitName = u }
@@ -28,6 +32,7 @@ struct LinkPackView: View {
         self.pendingCount = pendingCount
         self.fixture = fixture
         self.lockProduct = lockProduct
+        self.onStandalone = onStandalone
         self.onDone = onDone
     }
 
@@ -53,6 +58,7 @@ struct LinkPackView: View {
                     productCard
                     Text("这个码是一整").font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
                     unitChips
+                    if onStandalone != nil { standalone }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
@@ -143,6 +149,40 @@ struct LinkPackView: View {
         }
         .buttonStyle(PressDimStyle())
         .accessibilityIdentifier("linkPack.choose")
+    }
+
+    /// 这箱单独卖：一句话说清代价；码已经挂成别人的了就提示、不挪
+    private var standalone: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if let m = LinkPackModel.takenMessage(model.db, model.barcode) { standaloneNotice = m } else { onStandalone?(model.unitName) }
+            } label: {
+                HStack {
+                    Text("不是哪个商品的整\(unit)，这\(unit)单独卖").font(TypeScale.body.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.system(size: 22, weight: .semibold))
+                }
+                .foregroundStyle(Tokens.Palette.ink)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 60)
+                .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.ink, lineWidth: 2))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressDimStyle())
+            .accessibilityIdentifier("linkPack.standalone")
+            Text("单独卖的话，卖这一\(unit)不扣单瓶的库存，两边各记各的")
+                .font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("linkPack.standaloneCost")
+            if let standaloneNotice {
+                Text(standaloneNotice).font(TypeScale.secondary.weight(.bold)).foregroundStyle(Tokens.Palette.sell)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("linkPack.standaloneNotice")
+            }
+        }
+        .padding(.top, 8)
     }
 
     private var unitChips: some View {
