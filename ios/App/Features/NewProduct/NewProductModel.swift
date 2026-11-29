@@ -242,6 +242,14 @@ final class NewProductModel {
 
     /// 从进货进来：新商品必须走完 04b（S19），所以第一步没有「存好，接着卖」
     var offersQuickSave: Bool { mode != .stock }
+    /// 04a「存好」按钮的字：卖出「存好，接着卖」、进货「存好，接着进货」；从商品页扫码登记（中性，§14 H06）只回商品页
+    var quickSaveTitle: String {
+        switch mode {
+        case .sell: "存好，接着卖"
+        case .stock: "存好，接着进货"
+        case .neutral: "存好"
+        }
+    }
     /// 第二步只有家用
     var offersSecondStep: Bool { !quick }
 

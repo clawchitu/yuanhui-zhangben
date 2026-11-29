@@ -9,6 +9,19 @@ struct ProductsView: View {
     @State private var list: ProductsModel?
     @State private var editing: Target?
     @FocusState private var searchFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// 搜索框右边的「扫码找商品」sheet（T44、§14 H06）
+    @State private var scanning = false
+    /// sheet 关掉以后要做的事（先关 sheet 再推页面，免得同时动两层）
+    @State private var afterScan: AfterScan?
+    /// 扫到没登记的码点了「去登记」：推 04a
+    @State private var registering: RegisterCode?
+
+    enum AfterScan { case open(Target), register(String) }
+    struct RegisterCode: Identifiable, Hashable {
+        let code: String
+        var id: String { code }
+    }
 
     struct Target: Identifiable, Hashable {
         let id: UUID
@@ -54,6 +67,29 @@ struct ProductsView: View {
                 EditProductLoader(id: t.id)
             }
         }
+        // 扫到没登记的码 → 04a（中性颜色，存好只回商品页，不进购物篮）；存好后回到 11，搜索框填上这个码定位到新商品
+        .navigationDestination(item: $registering) { r in
+            let fixture = model.sellFixture
+            NewProductView(db: model.db, barcode: r.code, mode: .neutral, quick: false,
+                           canLinkPack: model.capabilities.canSend(.barcodeLink),
+                           lookup: model.nameLookup(offline: fixture.offline), pendingCount: model.figures.pendingCount,
+                           suggestedProduct: nil, fixture: fixture.newProduct, changes: model.imageChanges) { outcome in
+                registering = nil
+                list?.filter = .all
+                list?.query = outcome.conversion.barcode.barcode
+                model.refreshPending()
+            }
+        }
+        // 整屏盖上（fullScreenCover）：取景框按整屏比例摆（`ScanLayout`），底下的商品页也不留在读屏 / 遍历能摸到的层里
+        .fullScreenCover(isPresented: $scanning, onDismiss: runAfterScan) {
+            ProductsScanSheet(db: model.db, fixture: model.sellFixture,
+                              onFound: { afterScan = .open($0); scanning = false },
+                              onRegister: { afterScan = .register($0); scanning = false },
+                              onClose: { scanning = false })
+                .environment(model)
+                // 新的呈现层，不继承根视图上大字模式夹的字号范围：把商品页当时的字号带进去（同 `confirmSheet`）
+                .dynamicTypeSize(typeSize)
+        }
         .onAppear {
             if list == nil { list = ProductsModel(db: model.db) }
             applyFixture()
@@ -62,20 +98,58 @@ struct ProductsView: View {
         // 同步拉下来新数（别的手机改了价、补全了）就重读
         .onChange(of: model.sync?.status?.lastSyncAt) { _, _ in Task { await list?.reload(today: today) } }
         .onChange(of: editing) { _, t in if t == nil { Task { await list?.reload(today: today) } } }
+        .onChange(of: registering) { _, r in if r == nil { Task { await list?.reload(today: today) } } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(Route.products.pageId)
     }
 
     private var today: CalendarDate { LocalDB.shanghaiDay(model.now) }
 
+    private func runAfterScan() {
+        guard let next = afterScan else { return }
+        afterScan = nil
+        switch next {
+        case .open(let t): editing = t
+        case .register(let code): registering = RegisterCode(code: code)
+        }
+    }
+
+    /// 搜索框 + 右边的扫码按钮。大字（辅助字号）时按钮只留图标，搜索框不被挤掉
     private func search(_ list: ProductsModel) -> some View {
+        HStack(spacing: 10) {
+            searchBox(list)
+            scanButton
+        }
+        .padding(.top, 8)
+    }
+
+    private var scanButton: some View {
+        Button { searchFocused = false; scanning = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "barcode.viewfinder").font(.system(size: 28, weight: .semibold))
+                if !typeSize.isAccessibilitySize {
+                    Text("扫码").font(.system(size: 22, weight: .bold)).lineLimit(1).fixedSize()
+                }
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 14)
+            .frame(minWidth: Tokens.Size.minHitTarget, minHeight: 64)
+            .background(Tokens.Palette.ink, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityLabel("扫码找商品")
+        .accessibilityIdentifier("products.scan")
+    }
+
+    private func searchBox(_ list: ProductsModel) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(Tokens.Palette.ink2)
                 .accessibilityHidden(true)
             TextField("", text: Bindable(list).query,
-                      prompt: Text("搜名称，或者扫条码").foregroundStyle(Tokens.Palette.ink2.opacity(0.7)))
+                      prompt: Text("搜名称或条码").foregroundStyle(Tokens.Palette.ink2.opacity(0.7)))
                 .font(TypeScale.body)
                 .foregroundStyle(Tokens.Palette.ink)
                 .focused($searchFocused)
@@ -96,7 +170,6 @@ struct ProductsView: View {
         .frame(minHeight: 64)
         .background(Tokens.Palette.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.line, lineWidth: 2.5))
-        .padding(.top, 8)
     }
 
     private func chips(_ list: ProductsModel) -> some View {
