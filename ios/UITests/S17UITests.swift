@@ -122,6 +122,8 @@ final class S17UITests: XCTestCase {
         wait("点一行后主按钮可用") { app.buttons["manual.pick"].isEnabled }
         app.buttons["manual.pick"].tap()
         waitItems(app, 1)
+        // 手输页退场动画没走完时它的候选行（含红烧牛肉面）还在界面树里：等它离场再查（main 843c0d1 全量偶发 126 行）
+        wait("手输页关掉") { !self.el(app, "page.manualCode").exists }
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "老坛酸菜")).firstMatch.exists, "进篮的是点的那一样")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "红烧牛肉面")).firstMatch.exists)
     }
