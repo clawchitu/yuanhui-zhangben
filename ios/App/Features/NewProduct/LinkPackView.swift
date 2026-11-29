@@ -9,10 +9,12 @@ struct LinkPackView: View {
     @State private var picking = false
     let pendingCount: Int?
     let fixture: NewProductFixture
+    /// 从改商品页「加整箱码」进来（§14 H08）：商品固定是那一样，没有「换一个」
+    let lockProduct: Bool
     let onDone: (PackConversion) -> Void
 
     init(db: LocalDB, barcode: String, mode: ShopMode, pendingCount: Int?, product: Product?,
-         fixture: NewProductFixture = .none, onDone: @escaping (PackConversion) -> Void) {
+         fixture: NewProductFixture = .none, lockProduct: Bool = false, onDone: @escaping (PackConversion) -> Void) {
         let m = LinkPackModel(db: db, barcode: barcode, mode: mode, product: product)
         #if DEBUG
         if let u = fixture.packUnit { m.unitName = u }
@@ -25,10 +27,18 @@ struct LinkPackView: View {
         _model = State(initialValue: m)
         self.pendingCount = pendingCount
         self.fixture = fixture
+        self.lockProduct = lockProduct
         self.onDone = onDone
     }
 
     private var unit: String { model.unitName }
+    private var saveTitle: String {
+        switch model.mode {
+        case .sell: "存好，接着卖"
+        case .stock: "存好，接着进货"
+        case .neutral: "存好"
+        }
+    }
     private var baseUnit: String { model.product?.baseUnit ?? "个" }
 
     var body: some View {
@@ -70,7 +80,7 @@ struct LinkPackView: View {
                 .accessibilityIdentifier("linkPack.keypad")
                 .padding(.horizontal, 20)
                 .padding(.top, 6)
-            PrimaryButton(model.mode == .stock ? "存好，接着进货" : "存好，接着卖", mode: model.mode) {
+            PrimaryButton(saveTitle, mode: model.mode) {
                 if let conv = model.save() { onDone(conv) }
             }
             .disabled(!model.canSave)
@@ -110,25 +120,29 @@ struct LinkPackView: View {
                 Text("还没选是哪个商品").font(TypeScale.body).foregroundStyle(Tokens.Palette.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button { picking = true } label: {
-                Text(model.product == nil ? "选一个" : "换一个")
-                    .font(.system(size: 24, weight: .bold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .foregroundStyle(Tokens.Palette.ink)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 60)
-                    .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.button).strokeBorder(Tokens.Palette.ink, lineWidth: 2.5))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressDimStyle())
-            .accessibilityIdentifier("linkPack.choose")
+            if !lockProduct { chooseButton }
         }
         .padding(10)
         .background(Tokens.Palette.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.line, lineWidth: 2))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("linkPack.product")
+    }
+
+    private var chooseButton: some View {
+        Button { picking = true } label: {
+            Text(model.product == nil ? "选一个" : "换一个")
+                .font(.system(size: 24, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(Tokens.Palette.ink)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 60)
+                .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.button).strokeBorder(Tokens.Palette.ink, lineWidth: 2.5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityIdentifier("linkPack.choose")
     }
 
     private var unitChips: some View {

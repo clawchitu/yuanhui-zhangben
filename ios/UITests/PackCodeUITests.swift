@@ -95,4 +95,90 @@ final class PackCodeUITests: XCTestCase {
         XCTAssertTrue(el(app, "page.linkPack").waitForExistence(timeout: 10))
         XCTAssertEqual(el(app, "linkPack.productName").label, "青岛啤酒 500ml")
     }
+
+    // MARK: H08 改商品页「加整箱码」
+
+    /// 商品页 → 青岛啤酒的 22（夹具在「加整箱码」页出现后喂 `-uiScan` 的码）
+    private func openEdit(_ extra: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "home", "-uiRole", "family", "-uiLargeText", "on", "-uiRoute", "products",
+                               "-uiProductsQuery", "青岛", "-uiScanDelay", "1.5"] + extra
+        app.launch()
+        let beer = el(app, "products.row.\(Self.beer)")
+        XCTAssertTrue(beer.waitForExistence(timeout: 10))
+        beer.buttons["products.row.edit"].tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+        return app
+    }
+
+    private func reveal(_ app: XCUIApplication, _ e: XCUIElement) {
+        let win = app.windows.firstMatch.frame
+        for _ in 0..<10 where !(e.exists && e.isHittable && win.contains(e.frame)) { app.swipeUp(velocity: .slow) }
+    }
+
+    private func tapAddPack(_ app: XCUIApplication) {
+        let add = app.buttons["edit.pack.add"]
+        reveal(app, add)
+        XCTAssertTrue(add.isHittable)
+        XCTAssertGreaterThanOrEqual(add.frame.height, 56)
+        add.tap()
+        XCTAssertTrue(el(app, "page.addPack").waitForExistence(timeout: 5))
+    }
+
+    /// 加整箱码：扫一个没登记的码 → 05（商品固定是青岛啤酒，没有「换一个」）→ 1 箱 = 12 罐 → 存好回到 22，列表里有它；
+    /// 回首页进卖出，扫这个码按整箱卖（12 × ¥6.00）
+    func testAddPackFromEditPageThenSellsAsPack() {
+        let app = openEdit(["-uiScan", Self.newPack])
+        shot(app, "h08-1-edit")
+        tapAddPack(app)
+        XCTAssertTrue(el(app, "page.linkPack").waitForExistence(timeout: 10))
+        XCTAssertEqual(el(app, "linkPack.productName").label, "青岛啤酒 500ml")
+        XCTAssertFalse(app.buttons["linkPack.choose"].exists, "商品固定，不能换")
+        keys(app, "12")
+        XCTAssertEqual(el(app, "linkPack.hint").label, "以后扫这个码，进货卖出都按 12 罐 青岛啤酒 500ml 算")
+        shot(app, "h08-2-link")
+        XCTAssertEqual(app.buttons["linkPack.save"].label, "存好")
+        app.buttons["linkPack.save"].tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+        let card = el(app, "edit.pack.\(Self.newPack)")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "整箱码列表里出现新加的")
+        XCTAssertTrue(el(app, "edit.pack.\(Self.beerPack)").exists)
+        // 回首页 → 卖出：卖出页同样喂 -uiScan 的码
+        for _ in 0..<3 where !app.buttons["home.sell"].exists {
+            app.buttons.matching(NSPredicate(format: "label == '返回'")).allElementsBoundByIndex.last { $0.isHittable }?.tap()
+            _ = app.buttons["home.sell"].waitForExistence(timeout: 3)
+        }
+        app.buttons["home.sell"].tap()
+        XCTAssertTrue(el(app, "page.sell").waitForExistence(timeout: 5))
+        let total = el(app, "sell.total")
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, total.label != "72.00 元" { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        XCTAssertEqual(total.label, "72.00 元", "扫新加的整箱码按 12 罐 × ¥6.00")
+    }
+
+    /// 各种占用：本商品单件码、本商品整箱码、别的商品的整箱码、别的商品的单件码 → 各一句话，都不挪、不进 05
+    func testAddPackOccupiedNotices() {
+        let app = openEdit(["-uiScan", "\(Self.beerUnit),\(Self.beerPack),6925303770020,6901028075862", "-uiScanGap", "3"])
+        tapAddPack(app)
+        let notice = el(app, "addPack.notice")
+        let expected = ["这是这个商品单个的码，不能当整箱码",
+                        "这个码已经是这个商品的整箱码了，不用再加",
+                        "这个码现在是「可口可乐 330ml」的整箱码，不挪过来。要挂到这里，先去「可口可乐 330ml」里把它删掉",
+                        "这个码现在是「中华（硬）」的单件码，不能挂到这里"]
+        for (i, text) in expected.enumerated() {
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline, !(notice.exists && notice.label == text) { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+            XCTAssertEqual(notice.label, text)
+            if i == 2 { shot(app, "h08-3-taken") }
+        }
+        XCTAssertFalse(el(app, "page.linkPack").exists)
+    }
+
+    /// 最大辅助字号：「加整箱码」滚到了点得到、不小于 56pt；扫码页的手输条码点得到
+    func testAddPackLargestText() {
+        let app = openEdit(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        tapAddPack(app)
+        XCTAssertTrue(el(app, "scanner.manual").isHittable)
+        shot(app, "h08-4-largest")
+    }
 }
