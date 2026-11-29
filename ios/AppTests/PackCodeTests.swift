@@ -101,4 +101,25 @@ final class PackCodeTests: XCTestCase {
         XCTAssertNil(again.save())
         XCTAssertEqual(try AddPackCheck.resolve(db, code: Self.newPack, productId: beer), .ownPack)
     }
+
+    /// 加整箱码的手输页收没登记的码（Codex 第 1 轮）：不自动选候选，满 8 位交输入框里的码；点了候选交候选；卖出等默认不变
+    func testManualAcceptsNewCode() throws {
+        let db = try makeDB()
+        let m = ManualCodeModel(db: db, acceptsNew: true)
+        m.type(String(Self.newPack.prefix(7)))
+        XCTAssertFalse(m.canPick)
+        m.type(String(Self.newPack.dropFirst(7)))
+        XCTAssertEqual(m.pick(), Self.newPack)
+        XCTAssertEqual(m.hardwareKey(.enter), Self.newPack, "扫码枪回车也交出这个码")
+        let u = ManualCodeModel(db: db, acceptsNew: true)
+        u.type(Self.beerUnit)
+        XCTAssertNil(u.selected, "收新码时不自动选候选")
+        XCTAssertEqual(u.pick(), Self.beerUnit, "交的是输入的码，占用由加整箱码页判断")
+        let c = try XCTUnwrap(u.candidates.first?.conversion)
+        u.select(c)
+        XCTAssertEqual(u.pick(), c.barcode.barcode)
+        let d = ManualCodeModel(db: db)
+        d.type(Self.newPack)
+        XCTAssertNil(d.pick(), "卖出等默认不收没登记的码")
+    }
 }

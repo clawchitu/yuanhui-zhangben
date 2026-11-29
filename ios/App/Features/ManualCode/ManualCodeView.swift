@@ -14,8 +14,8 @@ struct ManualCodeView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(db: LocalDB, mode: ShopMode = .sell, pendingCount: Int? = nil, fixture: ManualFixture = .none,
-         onPick: ((String) -> Void)? = nil) {
-        let m = ManualCodeModel(db: db)
+         acceptsNew: Bool = false, onPick: ((String) -> Void)? = nil) {
+        let m = ManualCodeModel(db: db, acceptsNew: acceptsNew)
         #if DEBUG
         if let t = fixture.tab { m.tab = t }
         if let i = fixture.input { m.type(i) }
@@ -208,9 +208,15 @@ struct ManualCodeView: View {
         .accessibilityIdentifier(id)
     }
 
-    /// 底部主按钮：没选中时灰的「先点上面选一个」，选中了是「就是它，加进去」
+    private var bottomTitle: String {
+        if model.newCode != nil { return "用这个码" }
+        if model.canPick { return "就是它，加进去" }
+        return model.acceptsNew && model.tab == .code ? "先输完整的码" : "先点上面选一个"
+    }
+
+    /// 底部主按钮：没选中时灰的「先点上面选一个」，选中了是「就是它，加进去」；收新码时输满 8 位是「用这个码」
     private var bottom: some View {
-        PrimaryButton(model.canPick ? "就是它，加进去" : "先点上面选一个", systemImage: model.canPick ? "checkmark" : nil, mode: mode) {
+        PrimaryButton(bottomTitle, systemImage: model.canPick ? "checkmark" : nil, mode: mode) {
             if let code = model.pick() { deliver(code) }
         }
         .disabled(!model.canPick)

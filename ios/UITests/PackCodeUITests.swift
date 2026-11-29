@@ -174,6 +174,24 @@ final class PackCodeUITests: XCTestCase {
         XCTAssertFalse(el(app, "page.linkPack").exists)
     }
 
+    /// 没相机也能加（Codex 第 1 轮）：手输条码输一个没登记的完整码 →「用这个码」→ 05，商品固定是青岛啤酒
+    func testAddPackManualNewCode() {
+        let app = openEdit([])
+        tapAddPack(app)
+        app.buttons["scanner.manual"].tap()
+        XCTAssertTrue(el(app, "manual.keypad").waitForExistence(timeout: 5))
+        let pick = app.buttons["manual.pick"]
+        keys(app, String(Self.newPack.prefix(7)))
+        XCTAssertFalse(pick.isEnabled, "不够 8 位不能交")
+        keys(app, String(Self.newPack.dropFirst(7)))
+        XCTAssertEqual(pick.label, "用这个码")
+        XCTAssertTrue(pick.isEnabled)
+        shot(app, "h08-5-manual-new")
+        pick.tap()
+        XCTAssertTrue(el(app, "page.linkPack").waitForExistence(timeout: 10))
+        XCTAssertEqual(el(app, "linkPack.productName").label, "青岛啤酒 500ml")
+    }
+
     /// 最大辅助字号：「加整箱码」滚到了点得到、不小于 56pt；扫码页的手输条码点得到
     func testAddPackLargestText() {
         let app = openEdit(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])

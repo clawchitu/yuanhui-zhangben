@@ -75,7 +75,7 @@ struct AddPackView: View {
             .accessibilityIdentifier("page.addPack")
             .navigationDestination(isPresented: $showManual) {
                 ManualCodeView(db: app.db, mode: .neutral, pendingCount: app.figures.pendingCount,
-                               fixture: ManualFixture(tab: .code)) { code in
+                               fixture: ManualFixture(tab: .code), acceptsNew: true) { code in
                     showManual = false
                     _ = hub.receive(code, from: .manual)
                 }
