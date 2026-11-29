@@ -49,6 +49,14 @@ final class S16UITests: XCTestCase {
         wait("一共 \(n) 件（现在「\(el(app, "sell.itemCount").label)」）", file: file, line: line) {
             el(app, "sell.itemCount").label == "一共 \(n) 件"
         }
+        // 第 2 行起取景框收小（0.2 秒动画），结算条和记账按钮跟着往上挪：等记账按钮位置连续两次一样再往下走，
+        // 不然 CI 机器慢时点在动画中的旧位置上，点空（#86 CI 全量两次挂 testDoubleTapCommitRecordsOnlyOne）
+        var last = CGRect.null
+        wait("记账按钮位置稳定", file: file, line: line) {
+            let f = commitButton(app).frame
+            defer { last = f }
+            return f == last
+        }
     }
 
     private func commitButton(_ app: XCUIApplication) -> XCUIElement { app.buttons["sell.commit"] }
