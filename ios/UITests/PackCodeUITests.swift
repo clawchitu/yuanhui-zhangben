@@ -134,6 +134,7 @@ final class PackCodeUITests: XCTestCase {
         XCTAssertTrue(el(app, "page.linkPack").waitForExistence(timeout: 10))
         XCTAssertEqual(el(app, "linkPack.productName").label, "青岛啤酒 500ml")
         XCTAssertFalse(app.buttons["linkPack.choose"].exists, "商品固定，不能换")
+        XCTAssertFalse(app.buttons["linkPack.standalone"].exists, "从 22 进的 05 没有「这箱单独卖」（Codex 第 1 轮）")
         keys(app, "12")
         XCTAssertEqual(el(app, "linkPack.hint").label, "以后扫这个码，进货卖出都按 12 罐 青岛啤酒 500ml 算")
         shot(app, "h08-2-link")
@@ -235,6 +236,22 @@ final class PackCodeUITests: XCTestCase {
         XCTAssertEqual(l["lastBase"], "-1", "按 1 件（1 箱）扣它自己的库存")
         XCTAssertEqual(l["upserts"], "1")
         XCTAssertEqual(l["links"], "0", "没挂成整箱码")
+    }
+
+    /// 进货入口（Codex 第 1 轮）：进货扫到新码 → 04a「这是整箱」→ 05 有「这箱单独卖」→ 回 04a，单位预置箱
+    func testWholePackOfferedFromStockIn() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "home", "-uiRole", "family", "-uiLargeText", "on", "-uiRoute", "stockIn",
+                               "-uiScan", Self.newPack]
+        app.launch()
+        XCTAssertTrue(el(app, "page.newProduct").waitForExistence(timeout: 15))
+        app.buttons["newProduct.pack"].tap()
+        XCTAssertTrue(el(app, "page.linkPack").waitForExistence(timeout: 5))
+        let standalone = app.buttons["linkPack.standalone"]
+        XCTAssertTrue(standalone.waitForExistence(timeout: 5))
+        standalone.tap()
+        XCTAssertTrue(el(app, "newProduct.wholePack").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["newProduct.unit.箱"].isSelected, "单位预置「箱」")
     }
 
     /// 码已经挂成别的商品的整箱码（夹具模拟另一台手机刚挂上）：「这箱单独卖」只提示去那个商品里删，留在 05、不挪

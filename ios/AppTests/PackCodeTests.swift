@@ -155,6 +155,27 @@ final class PackCodeTests: XCTestCase {
         XCTAssertEqual(line.productId, conv.product.id, "卖这一箱不扣青岛啤酒单罐的库存")
     }
 
+    /// 进货入口（Codex 第 1 轮）：进货的 04a 同样有「这箱单独卖」，单位预置箱，走完 04b（进价、数量按箱）存成新商品自己的码
+    func testWholePackFromStockIn() throws {
+        let db = try makeDB()
+        let m = NewProductModel(db: db, barcode: Self.newPack, mode: .stock, quick: false, canLinkPack: true)
+        XCTAssertTrue(m.offersWholePack)
+        m.sellAsWholePack(unit: "箱")
+        XCTAssertEqual(m.baseUnit, "箱")
+        for c in "60" { m.priceKey(.digit(c.wholeNumberValue!)) }
+        m.goMore()
+        m.qtyText = "2"
+        m.cost = YuanInput("48")
+        let conv = try XCTUnwrap(m.saveMore())
+        XCTAssertEqual(conv.packQty, 1)
+        XCTAssertEqual(conv.product.baseUnit, "箱")
+        XCTAssertNotEqual(conv.product.id, beer)
+        XCTAssertEqual(try db.lookup(barcode: Self.newPack)?.product.id, conv.product.id)
+        XCTAssertTrue(try db.pendingOps().filter { $0.type == .barcodeLink }.isEmpty, "不挂整箱码")
+        XCTAssertFalse(NewProductModel(db: db, barcode: "6999999999998", mode: .stock, quick: false, canLinkPack: false).offersWholePack,
+                       "不能挂码（收银员）就没有单独卖")
+    }
+
     /// 码已经挂成别的商品的整箱码（另一台手机刚挂上、同步下来了）：提示去那个商品里删，不自动挪；04a 存不进去时同一句话
     func testWholePackTakenMessage() throws {
         let db = try makeDB()
