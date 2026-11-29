@@ -129,6 +129,22 @@ final class S25Tests: XCTestCase {
         XCTAssertEqual(try payloads(db, .productEdit).last?["archived"] as? Bool, true)
     }
 
+    /// H06（T44）商品页扫码找商品：单件码、整箱码都认到同一个商品（打开 22）；待确认的打开 22b；停用的照样认得、打开 22；没登记的码给出码本身
+    func testProductsScanResolvesUnitPackAndUnregistered() async throws {
+        let db = try makeDB()
+        XCTAssertEqual(try ProductScanResult.resolve(db, code: "6901035600016"), .product(.init(id: beer, review: false)), "单件码")
+        XCTAssertEqual(try ProductScanResult.resolve(db, code: "6901035600023"), .product(.init(id: beer, review: false)), "整箱码 → 同一商品")
+        XCTAssertEqual(try ProductScanResult.resolve(db, code: "6901028075879"), .product(.init(id: zhonghua, review: false)), "整条码")
+        XCTAssertEqual(try ProductScanResult.resolve(db, code: "6999999999999"), .unregistered("6999999999999"), "没登记")
+        let review = try addReview(db, price: 450, stock: 0, ver: 1, code: "6920000000017")
+        XCTAssertEqual(try ProductScanResult.resolve(db, code: "6920000000017"), .product(.init(id: review, review: true)), "待确认 → 22b")
+        let m = EditProductModel(db: db, detail: try XCTUnwrap(try db.productDetail(beer)), storeLowDefault: 3)
+        do { let ok = await m.setArchived(true); XCTAssertTrue(ok) }
+        XCTAssertEqual(try ProductScanResult.resolve(db, code: "6901035600023"), .product(.init(id: beer, review: false)), "停用的也打开 22")
+        XCTAssertEqual(NewProductModel(db: db, barcode: "6999999999999", mode: .neutral, quick: false, canLinkPack: true).quickSaveTitle, "存好",
+                       "从商品页登记：存好只回商品页，不写「接着卖」")
+    }
+
     /// 管保质期、保质期月数没填：什么都不动不发；只改名称不捎上 shelf_life_months（自审建议 2）
     func testUntouchedShelfLifeNotSent() async throws {
         let db = try makeDB()

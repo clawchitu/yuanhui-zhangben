@@ -72,7 +72,7 @@ final class S25LiveUITests: XCTestCase {
     private func editRow(_ app: XCUIApplication, name: String) {
         let q = el(app, "products.search")
         q.tap()
-        if let cur = q.value as? String, !cur.isEmpty, cur != "搜名称，或者扫条码" { el(app, "products.search.clear").tap(); q.tap() }
+        if let cur = q.value as? String, !cur.isEmpty, cur != "搜名称或条码" { el(app, "products.search.clear").tap(); q.tap() }
         q.typeText(name)
         let edit = app.buttons.matching(NSPredicate(format: "label == %@", "改 \(name)")).firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 10), name)

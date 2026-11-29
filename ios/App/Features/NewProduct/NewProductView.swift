@@ -467,7 +467,7 @@ struct NewProductView: View {
     private func basicButtons(tight: Bool) -> some View {
         VStack(spacing: tight ? 6 : 10) {
             if model.offersQuickSave {
-                PrimaryButton(model.mode == .stock ? "存好，接着进货" : "存好，接着卖", mode: model.mode, size: tight ? .medium : .regular) { saveBasic() }
+                PrimaryButton(model.quickSaveTitle, mode: model.mode, size: tight ? .medium : .regular) { saveBasic() }
                     .disabled(!model.canSaveBasic)
                     .accessibilityIdentifier("newProduct.save")
             }
