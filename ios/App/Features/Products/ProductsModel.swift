@@ -72,7 +72,7 @@ final class ProductsModel {
 
 // MARK: - 22 改商品
 
-/// 22 改商品：名称、卖价、快没货提醒线、保质期设置、整箱码（删）、不卖了。平均进价只读。
+/// 22 改商品：名称、卖价、快没货提醒线、保质期设置、整箱码（删）、不卖了。平均进价只读；没填时点开「补进价」（T40、H05）。
 /// 存的时候只发改了的字段（`product_edit` 逐字段后写者赢，S04-4），本地先改，扫码、按名称找马上用新价。
 @MainActor @Observable
 final class EditProductModel {
@@ -120,6 +120,14 @@ final class EditProductModel {
     var averageCostText: String {
         guard let v = detail.private, v.costKnown, let u = try? v.unitCost() else { return "没填" }
         return Money.yuanString(Int(u.raw))
+    }
+
+    /// 平均进价那一格换成「没填 · 点这里填进价」（T40、H05）：本机有进价数据（家用；收银员不下发，`private` 为空）且进价未知
+    var canFillCost: Bool { detail.private.map { !$0.costKnown } ?? false }
+
+    /// 补完进价回来：重读这个商品（平均进价显示新值）。名称、卖价等框里人正在改的字不动
+    func reloadDetail() async {
+        if let d = await Self.load(db, detail.product.id) { detail = d }
     }
 
     var unit: String { detail.product.baseUnit }
@@ -218,19 +226,33 @@ struct ReviewBackend: Sendable {
 /// 22b 待确认补全：名称、卖价（收银员填的，不对可以改）、进价（必填，可以填 0）、货架上现在有几个、要管保质期。
 /// **必须联网**（§5.6）：先把名称 / 卖价的修改（`product_edit`）和挂码（`barcode_link`）排进 outbox，排空后读服务器现在的
 /// 账面版本，再单独交 `product_review_complete`；遇到 `stale` 让人看着新的账面数重新确认（§14 S05-9、§5.6 第 2 条）。
+///
+/// 同一个模型也管 22 的「补进价」（`purpose == .costFill`，T40、H05）：没进价的正式商品填每个基本单位的进价和现在店里有几个，
+/// 走同一条路交 `product_review_complete`（服务器对不是待确认的商品照收，等于一次进价必填的期初，顺带记成本补记 `cost_fix`，§4.3、§5.2）。
+/// 补进价不改名称、卖价、条码，也**不带保质期设置**（服务器没带的字段不动，`ledger/costfix.ts`）。
 @MainActor @Observable
 final class ReviewProductModel {
+    enum Purpose: Equatable {
+        /// 22b 待确认补全
+        case review
+        /// 22 没进价的商品补进价
+        case costFill
+    }
+
     enum Phase: Equatable {
         case editing
         case submitting
         /// 别的手机刚又记了账：账上现在是 `stockQty`，问「你数的还对吗」
         case stale(stockQty: Int64, stockVer: Int64)
+        /// 补进价：排空拉下来发现别的手机已经补了（进价已知），不再交；带上现在的平均进价给人看
+        case alreadyFilled(averageCost: String)
         case done
     }
 
     let db: LocalDB
     private(set) var detail: ProductDetail
     let backend: ReviewBackend?
+    let purpose: Purpose
 
     var name: String { didSet { error = nil } }
     var price: YuanInput { didSet { error = nil; confirmZero = nil } }
@@ -256,15 +278,31 @@ final class ReviewProductModel {
     private var linkOp: UUID?
     private var linkedCode: String?
 
-    init(db: LocalDB, detail: ProductDetail, backend: ReviewBackend?) {
-        self.db = db; self.detail = detail; self.backend = backend
+    init(db: LocalDB, detail: ProductDetail, backend: ReviewBackend?, purpose: Purpose = .review) {
+        self.db = db; self.detail = detail; self.backend = backend; self.purpose = purpose
         let p = detail.product
         autoCreated = p.priceFen == .zero && !detail.hasUnitBarcode
         name = p.name
         // 卖出时自动建的卖价是 0：框里留空，让人先填卖价（§14 S05-9）
         price = p.priceFen == .zero ? YuanInput() : YuanInput(Money.yuanString(Int(p.priceFen.raw)))
-        counted = Int(max(0, detail.stockQty ?? 0))
+        // 默认填账上的数，负库存按 0 起
+        counted = Self.defaultCounted(detail.stockQty)
         trackExpiry = p.trackExpiry
+    }
+
+    /// 数到的数最多 9,999,999（§5.0 基本单位数量上限）：只管键盘能填多大、「多一个」能点到哪，不截默认值
+    static let maxCounted = Int(Limits.maxBaseQty)
+    /// 「现在店里有几个」的默认值：账上的数，负数按 0，**不截断**（截了等于把库存改小，PR #86 必须修 1）
+    static func defaultCounted(_ stockQty: Int64?) -> Int { Int(max(0, stockQty ?? 0)) }
+
+    /// 数量框用键盘改：只留数字，空着算 0，超过上限按上限
+    var countedText: String {
+        get { "\(counted)" }
+        set {
+            // 最多 7 位（9,999,999）
+            let digits = String(newValue.filter(\.isASCII).filter(\.isNumber).prefix(7))
+            counted = min(Self.maxCounted, Int(digits) ?? 0)
+        }
     }
 
     var product: Product { detail.product }
@@ -281,6 +319,7 @@ final class ReviewProductModel {
     func confirm(offline: Bool, at now: Date = Date()) async {
         guard phase == .editing else { return }
         error = nil
+        if purpose == .costFill { await confirmCostFill(offline: offline, at: now); return }
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { error = "名称不能空着"; return }
         guard let p = price.fen else { error = "先填卖多少钱"; return }
@@ -317,6 +356,16 @@ final class ReviewProductModel {
             if let op { linkOp = op; linkedCode = code; barcode = "" }
         }
         await submit(counted: Int64(counted), costFen: c, baseVer: nil, seenVer: seenVer, at: now)
+    }
+
+    /// 补进价的「存好」：只看进价（必填，0 要再问一句，和 04b / 22b 一样）和数量；不排名称、卖价、挂码
+    private func confirmCostFill(offline: Bool, at now: Date) async {
+        guard let c = cost.fen else { error = "先填每\(unit)进价多少钱（真是白拿的填 0）"; return }
+        guard c <= Limits.maxFen else { error = "进价最多 ¥\(Money.yuanString(Int(Limits.maxFen)))"; return }
+        if c == 0, !zeroConfirmed.contains(.cost) { confirmZero = .cost; return }
+        guard backend != nil, !offline else { error = "要联网才能补进价，连上网再点"; return }
+        phase = .submitting
+        await submit(counted: Int64(counted), costFen: c, baseVer: nil, seenVer: detail.private?.stockVer ?? 0, at: now)
     }
 
     /// stale 之后「对，就是 N 个」：带服务器给的新版本重交
@@ -364,8 +413,19 @@ final class ReviewProductModel {
             }
             guard let d = await EditProductModel.load(db, pid) else { phase = .editing; error = "这个商品不在了"; return }
             detail = d
-            // 已经不是待确认（上一次其实交上去了、或者别的手机先补全了）：不再交第二次
-            guard d.product.needsReview else { phase = .done; return }
+            switch purpose {
+            case .review:
+                // 已经不是待确认（上一次其实交上去了、或者别的手机先补全了）：不再交第二次
+                guard d.product.needsReview else { phase = .done; return }
+            case .costFill:
+                // 补进价：还在待确认或进价还不知道才交；别的手机已经补了进价（或上一次其实交上去了）就不交，告诉人现在的平均进价
+                if let v = d.private, v.costKnown, !d.product.needsReview {
+                    var u = "0.00"
+                    if let f = try? v.unitCost() { u = Money.yuanString(Int(f.raw)) }
+                    phase = .alreadyFilled(averageCost: u)
+                    return
+                }
+            }
             let base = baseVer ?? (d.private?.stockVer ?? 0, d.stockQty ?? 0)
             // 排空拉到了别的手机的新账（版本和人数货时看到的不一样）：不交，先问「账上现在是 N 个，你数的还对吗」
             if baseVer == nil, let seenVer, base.0 != seenVer {
@@ -378,8 +438,9 @@ final class ReviewProductModel {
             // 联调（S25LiveUITests）：第一次故意带旧一版的账面版本，让真服务器回 stale
             if debugStaleOnce, baseVer == nil, ver > 0 { ver -= 1; debugStaleOnce = false }
             #endif
-            let expiry = try ExpirySettings(trackExpiry: track, expiryWarnDays: d.private?.expiryWarnDays ?? 7,
-                                            shelfLifeMonths: d.private?.shelfLifeMonths)
+            // 补进价不带保质期设置：服务器只写 payload 里带了的，不带就不动（`ledger/costfix.ts`）
+            let expiry = purpose == .costFill ? nil : try ExpirySettings(trackExpiry: track, expiryWarnDays: d.private?.expiryWarnDays ?? 7,
+                                                                         shelfLifeMonths: d.private?.shelfLifeMonths)
             let op = Op(occurredAt: now, payload: try ProductReviewCompletePayload(
                 entryId: UUID(), productId: pid, unitCostFen: Fen(costFen), countedQty: counted, baseVer: ver, baseQty: qty,
                 expiry: expiry))
@@ -388,24 +449,27 @@ final class ReviewProductModel {
             switch try await backend.submit(op) {
             case .applied, .held: phase = .done
             case .stale(let q, let v): phase = .stale(stockQty: q, stockVer: v)
-            case .rejected(let code): phase = .editing; error = Self.rejectMessage(code)
+            case .rejected(let code): phase = .editing; error = Self.rejectMessage(code, purpose: purpose)
             }
         } catch OnlineSubmitError.outboxNotDrained {
-            phase = .editing; error = "还有账没传上去，等传完再补全（看看网）"
+            phase = .editing; error = "还有账没传上去，等传完再\(verb)（看看网）"
         } catch OnlineSubmitError.deletePending {
             phase = .editing; error = "账号在注销中，不能记账"
         } catch OnlineSubmitError.resynced {
-            phase = .editing; error = "刚跟服务器重新对了一次账，看一眼再点「确认，存好」"
+            phase = .editing; error = "刚跟服务器重新对了一次账，看一眼再点「\(purpose == .costFill ? "存好" : "确认，存好")」"
         } catch let e as ShopCoreError {
             phase = .editing; error = EditProductModel.describe(e)
         } catch {
-            phase = .editing; self.error = "没连上，没补全。连上网再点一次"
+            phase = .editing; self.error = "没连上，没\(verb)。连上网再点一次"
         }
     }
 
-    static func rejectMessage(_ code: String?) -> String {
+    /// 提示里的动词：「补全」/「补进价」
+    private var verb: String { purpose == .costFill ? "补进价" : "补全" }
+
+    static func rejectMessage(_ code: String?, purpose: Purpose = .review) -> String {
         switch code {
-        case "forbidden": "这台手机不能补全商品"
+        case "forbidden": purpose == .costFill ? "这台手机不能补进价" : "这台手机不能补全商品"
         default: "服务器没收（\(code ?? "原因不明")），回头再试"
         }
     }
@@ -431,12 +495,17 @@ extension ReviewBackend {
 
     nonisolated private static func markReviewed(_ db: LocalDB, _ p: ProductReviewCompletePayload) throws {
         guard let prod = try db.product(p.productId) else { return }
+        // 和服务器一样：payload 没带的保质期设置、提醒线不动（补进价不带保质期设置）
+        let v = try db.productDetail(p.productId)?.private
         let product: [String: Any] = [
             "id": prod.id.uuidString.lowercased(), "name": prod.name, "base_unit": prod.baseUnit, "price_fen": prod.priceFen.raw,
-            "needs_review": false, "track_expiry": prod.trackExpiry, "image_ver": prod.imageVer, "archived": prod.archived, "rev": 1,
+            "needs_review": false, "track_expiry": p.expiry?.trackExpiry ?? prod.trackExpiry, "image_ver": prod.imageVer,
+            "archived": prod.archived, "rev": 1,
             "private": ["stock_qty": p.countedQty, "stock_value_fen": p.countedQty * p.unitCostFen.raw, "last_cost_fen": p.unitCostFen.raw,
-                        "cost_known": true, "stock_ver": p.baseVer + 1, "low_at": NSNull(), "expiry_warn_days": 7,
-                        "shelf_life_months": NSNull()] as [String: Any]]
+                        "cost_known": true, "stock_ver": p.baseVer + 1, "low_at": v?.lowAt.map { $0 as Any } ?? NSNull(),
+                        "expiry_warn_days": p.expiry?.expiryWarnDays ?? v?.expiryWarnDays ?? 7,
+                        "shelf_life_months": (p.expiry?.shelfLifeMonths ?? v?.shelfLifeMonths).map { $0 as Any } ?? NSNull()]
+                as [String: Any]]
         let cur = try db.meta(.catalogCursor).flatMap { Int($0) } ?? 0
         let led = try db.meta(.ledgerCursor).flatMap { Int($0) } ?? 0
         let obj: [String: Any] = [

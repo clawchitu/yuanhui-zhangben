@@ -11,6 +11,10 @@
 //   E「S25 伊利纯牛奶 250ml」盒 ¥3.50，管保质期提前 7 天，期初 6 盒进价 2.29、后天到期 → 快过期
 //   Q「S25 白象 老母鸡汤面」收银员式临时登记（quick）¥4.50，单件码 31，卖出过 1 袋（账上 −1）→ 待确认
 //   P 卖出引用了没登记的商品（整件行，6 个一件）→ 服务器自动建的待确认商品：卖价 0、没条码（§14 S05-9）
+//   N「S25 雪碧 500ml」瓶 ¥3.00，单件码 51，期初 10 瓶**没填进价**，B 卖了 2 瓶（账上 8、cost_missing）→ 11「没进价」；
+//     手机在 22 补进价（H05），`--check` 核对一条 cost_fix（2 瓶 × 进价）、货值 = 数量 × 进价、保质期设置没被动
+//   T「S25 光明酸奶」盒 ¥5.00，单件码 61，**管保质期**，期初 10 盒没填进价、到期日 30 天后（一个 10 盒的批次）；
+//     手机补进价每盒 3.00、数量改成 7 → 批次按差额扣到 7（不重复建，§14 H05a），`--check` 核对库存 7、货值 2100
 import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -88,7 +92,24 @@ if (process.argv.includes("--check")) {
   // 不卖了
   eq(L.archived, true, "L 停用");
   eq(r.store?.low_stock_default, 3, "同步响应带店里的快没货提醒线");
-  console.log(JSON.stringify({ checked: true, A: A.price_fen, Q: Q.needs_review, P: [P.price_fen, P.needs_review], L: L.archived }));
+  // H05 补进价：手机填每瓶 2.50、数量 8（默认账上的数）→ 一条 opening（数量差 0）+ 一条 cost_fix（卖掉的 2 瓶 × 2.50）；
+  // 货值 = 8 × 2.50；保质期设置没被动；不是待确认
+  const Nn = all.products.get(st.ids.N);
+  eq([Nn?.private?.cost_known, Nn?.private?.stock_qty, Nn?.private?.stock_value_fen, Nn?.private?.last_cost_fen], [true, 8, 2000, 250],
+    "雪碧补进价后（进价已知、8 瓶、货值 8 × 2.50）");
+  eq([Nn?.track_expiry, Nn?.private?.expiry_warn_days, Nn?.private?.shelf_life_months, Nn?.needs_review], [false, 5, 6, false],
+    "雪碧的保质期设置没被补进价改掉");
+  const nf = all.entries.filter((e) => e.product_id === st.ids.N && e.type === "cost_fix");
+  eq(nf.map((e) => [e.amount_fen, e.cogs_fen, e.qty_delta, e.value_delta_fen, e.unit_cost_fen]), [[600, 500, 0, 0, 250]],
+    "雪碧的成本补记（一条 cost_fix：实收 6.00、成本 2 × 2.50）");
+  const no = all.entries.filter((e) => e.product_id === st.ids.N && e.type === "opening");
+  eq(no.map((e) => [e.qty_delta, e.unit_cost_fen]), [[10, null], [0, 250]], "雪碧的期初两条（没进价的 10 瓶；补进价那条数量差 0）");
+  // H05 管保质期的 T：补进价每盒 3.00、数量 10 → 7：库存 7、货值 2100、进价已知；保质期设置没被动
+  const Tt = all.products.get(st.ids.T);
+  eq([Tt?.private?.cost_known, Tt?.private?.stock_qty, Tt?.private?.stock_value_fen, Tt?.track_expiry, Tt?.private?.expiry_warn_days],
+    [true, 7, 2100, true, 3], "光明酸奶补进价后（7 盒、货值 7 × 3.00、仍管保质期）");
+  console.log(JSON.stringify({ checked: true, T: { stock_qty: Tt.private.stock_qty, stock_value_fen: Tt.private.stock_value_fen }, A: A.price_fen, Q: Q.needs_review, P: [P.price_fen, P.needs_review], L: L.archived,
+    N: { stock_qty: Nn.private.stock_qty, stock_value_fen: Nn.private.stock_value_fen, cost_fix: nf.map((e) => ({ amount_fen: e.amount_fen, cogs_fen: e.cogs_fen })) } }));
   process.exit(0);
 }
 
@@ -111,11 +132,17 @@ const A = upsert("S25 青岛啤酒 500ml", 600, C(1));
 const L = upsert("S25 红牛 250ml", 600, C(11));
 const E = upsert("S25 伊利纯牛奶 250ml", 350, C(21), { quick: false, base_unit: "盒", track_expiry: true, expiry_warn_days: 7 });
 const Q = upsert("S25 白象 老母鸡汤面", 450, C(31), { quick: true });
-await send(A.op, L.op, E.op, Q.op);
+const N = upsert("S25 雪碧 500ml", 300, C(51), { quick: false, base_unit: "瓶", track_expiry: false, expiry_warn_days: 5, shelf_life_months: 6 });
+const T = upsert("S25 光明酸奶", 500, C(61), { quick: false, base_unit: "盒", track_expiry: true, expiry_warn_days: 3 });
+await send(A.op, L.op, E.op, Q.op, N.op, T.op);
 await send(
   op("barcode_link", { barcode: C(2), product_id: A.id, pack_qty: 1, unit_name: "罐" }),
   op("barcode_link", { barcode: C(3), product_id: A.id, pack_qty: 24, unit_name: "箱", pack_price_fen: 13200 }),
   opening(A.id, 10, 420), opening(L.id, 2, 480), opening(E.id, 6, 229, { expiry_date: shDate(2) }),
+  // N 的期初不填进价（进价未知）
+  op("opening", { entry_id: randomUUID(), product_id: N.id, counted_qty: 10 }),
+  // T（管保质期）期初 10 盒不填进价、带到期日 → 一个 10 盒的批次
+  op("opening", { entry_id: randomUUID(), product_id: T.id, counted_qty: 10, expiry_date: shDate(30) }),
 );
 const oldSaleEntry = randomUUID(), P = randomUUID();
 await send(
@@ -127,10 +154,14 @@ await send(
   // 卖出引用了没登记的商品（整件行）：服务器自动建待确认商品，卖价记 0、不挂码（§14 S05-9）
   op("sale_batch", { batch_id: randomUUID(), paid_total_fen: 1800, lines: [
     { entry_id: randomUUID(), product_id: P, barcode: C(42), name: "S25 散装方便面", unit_name: "包", pack_qty: 6, pack_count: 1, unit_price_fen: 1800 }] }),
+  // 没进价的雪碧卖了 2 瓶（每瓶 3.00）：cogs 0、cost_missing
+  op("sale_batch", { batch_id: randomUUID(), paid_total_fen: 600, lines: [
+    { entry_id: randomUUID(), product_id: N.id, barcode: C(51), name: "S25 雪碧 500ml", unit_name: "瓶", pack_qty: 1, pack_count: 2, unit_price_fen: 300 }] }),
 );
 // B 拉到底，记下游标，然后「断网」
 const r = await pull(token, epoch, { catalog: 0, ledger: 0 });
 eq(r.products.get(P)?.price_fen, 0, "自动建的商品卖价是 0");
-writeFileSync(stateFile, JSON.stringify({ token, epoch, cursors: r.cursors, ids: { A: A.id, L: L.id, E: E.id, Q: Q.id, P }, oldSaleEntry }));
+eq([r.products.get(N.id)?.private?.stock_qty, r.products.get(N.id)?.private?.cost_known], [8, false], "雪碧没进价、账上 8");
+writeFileSync(stateFile, JSON.stringify({ token, epoch, cursors: r.cursors, ids: { A: A.id, L: L.id, E: E.id, Q: Q.id, P, N: N.id, T: T.id }, oldSaleEntry }));
 chmodSync(stateFile, 0o600);
 console.log(JSON.stringify({ seeded: true, products: r.products.size, cursors: r.cursors }));

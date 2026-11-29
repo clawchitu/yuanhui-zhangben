@@ -190,12 +190,12 @@ struct ReviewProductView: View {
             HStack {
                 Text("货架上现在有几\(review.unit)").font(TypeScale.body.weight(.bold)).foregroundStyle(Tokens.Palette.ink)
                 Spacer(minLength: 8)
-                QuantityStepper(value: $review.counted, range: 0...9999, compact: true)
+                QuantityStepper(value: $review.counted, range: 0...ReviewProductModel.maxCounted, compact: true)
                     .accessibilityIdentifier("review.counted")
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("货架上现在有几\(review.unit)").font(TypeScale.body.weight(.bold)).foregroundStyle(Tokens.Palette.ink)
-                QuantityStepper(value: $review.counted, range: 0...9999, compact: true)
+                QuantityStepper(value: $review.counted, range: 0...ReviewProductModel.maxCounted, compact: true)
                     .accessibilityIdentifier("review.counted")
             }
         }

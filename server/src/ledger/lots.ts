@@ -137,7 +137,17 @@ export async function createLot(tx: StoreTx, prod: ProductRow, sourceEntryId: st
     .execute();
 }
 
-/** 卖出、盘亏按到期日扣批次，写 lot_moves（不改 handle_ver） */
+/** 商品未关闭批次的 qty_left 之和（补进价时对齐批次用，costfix.ts） */
+export async function openLotQty(tx: StoreTx, productId: string): Promise<number> {
+  const r = await lotsOf(tx)
+    .select((eb) => eb.fn.coalesce(eb.fn.sum<string>("qty_left"), eb.val("0")).as("n"))
+    .where("product_id", "=", productId)
+    .where("closed_at", "is", null)
+    .executeTakeFirstOrThrow();
+  return Number(r.n);
+}
+
+/** 卖出、盘亏（以及补进价时批次多于数到的数，costfix.ts）按到期日扣批次，写 lot_moves（不改 handle_ver） */
 export async function deductLots(tx: StoreTx, productId: string, entryId: string, qty: number) {
   if (qty <= 0) return;
   const open = await tx.trx
@@ -212,13 +222,14 @@ export async function wasLateCompensated(tx: StoreTx, e: EntryRow): Promise<bool
 
 /**
  * 撤销一行流水时的批次动作（§5.4 生命周期表）：
- * - 卖出 / 盘亏：按 lot_moves 原样加回；对应批次已关闭的这部分不加回、也不重开。盘盈记的负数 lot_moves 不减回（T6）。
+ * - 卖出 / 盘亏（含补进价扣过批次的期初）：按 lot_moves 原样加回；对应批次已关闭的这部分不加回、也不重开。盘盈记的负数 lot_moves 不减回（T6）。
  * - 来源进货 / 期初（不论流水类型，按 source_entry_id 找）：这次生成的批次关闭，closed_reason = voided；已扣过的 lot_moves 保留不动。
  * - 扔掉 / 退货：批次重新打开，qty_left 恢复为处理前的值（存在流水 flags 里）。来源流水在处理之后已被撤销的，
  *   不重开，closed_reason 改为 voided（等于来源撤销时它还开着的结果）。
  */
 export async function onVoid(tx: StoreTx, ctx: LedgerContext, e: EntryRow) {
-  if (e.type === "sale" || e.type === "count") {
+  // opening：补进价（非待确认的 product_review_complete）扣过批次的，撤销时同样加回
+  if (e.type === "sale" || e.type === "count" || e.type === "opening") {
     const moves = await tx.trx.selectFrom("lot_moves").select(["lot_id", "qty"]).where("store_id", "=", tx.storeId).where("entry_id", "=", e.id).execute();
     for (const m of moves) {
       if (m.qty < 0) continue;
