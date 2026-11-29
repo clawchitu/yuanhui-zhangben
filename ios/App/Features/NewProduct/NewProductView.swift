@@ -729,5 +729,8 @@ struct NewProductFixture: Equatable, Sendable {
     var packQty: String?
     var packPrice: String?
     var mode: ShopMode?
+    /// 05「选一个」页的相机权限（夹具强制，不弹系统询问）和开页后喂的码（`-uiPickScan`）
+    var camera: CameraAccess?
+    var pickScan: ScannerFeed?
     static let none = NewProductFixture()
 }

@@ -410,10 +410,6 @@ final class LinkPackModel {
         }
     }
 
-    func choose(_ conv: PackConversion?) {
-        if let conv { product = conv.product }
-    }
-
     /// 「以后扫这个码，进货卖出都按 24 罐 可口可乐 330ml 算」：带上商品名，钉在底部的这句在最大字号下也能看到挂的是哪一样
     /// （§14 S18-3：整件码挂错了不能挪）
     var conversionHint: String? {

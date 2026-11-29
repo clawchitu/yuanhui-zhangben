@@ -84,9 +84,10 @@ struct LinkPackView: View {
         .accessibilityIdentifier("page.linkPack")
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: $picking) {
-            ManualCodeView(db: model.db, mode: model.mode, pendingCount: pendingCount,
-                           fixture: ManualFixture(tab: .name)) { code in
-                model.choose(try? model.db.lookup(barcode: code))
+            // 选这一箱是哪个单品：名称搜索 + 相机 / 扫码枪扫单瓶的码（§14 H07）
+            PackPickView(db: model.db, mode: model.mode, pendingCount: pendingCount, packCode: model.barcode,
+                         fixture: fixture) { p in
+                model.product = p
                 picking = false
             }
         }
