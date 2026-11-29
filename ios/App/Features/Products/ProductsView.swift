@@ -304,6 +304,8 @@ struct EditProductView: View {
     enum Field: Hashable { case name, price }
     /// 点了「没填 · 点这里填进价」：进「补进价」（T40、H05）
     @State private var fillingCost = false
+    /// 「加整箱码」整屏页（§14 H08）
+    @State private var addingPack = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -348,6 +350,7 @@ struct EditProductView: View {
                         }
                     }
                     ForEach(edit.detail.packs, id: \.barcode) { b in packCard(b) }
+                    if model.capabilities.canSend(.barcodeLink) { addPackButton }
                     if let e = edit.error {
                         Text(e).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.sell)
                             .fixedSize(horizontal: false, vertical: true)
@@ -378,6 +381,12 @@ struct EditProductView: View {
         }
         .background(Tokens.Palette.paper.ignoresSafeArea())
         .navigationDestination(isPresented: $fillingCost) { CostFillLoader(detail: edit.detail) }
+        // 整屏（和商品页扫码一样用 fullScreenCover：半屏 sheet 底下的返回钮会被全页面遍历摸到）
+        .fullScreenCover(isPresented: $addingPack) {
+            AddPackView(product: edit.product, camera: model.sellFixture.camera,
+                        onDone: { addingPack = false; Task { await edit.reloadDetail() } },
+                        onClose: { addingPack = false })
+        }
         // 补完进价回来：重读这个商品，平均进价显示新值
         .onChange(of: fillingCost) { _, on in if !on { Task { await edit.reloadDetail() } } }
         .alert("卖价是 0 元，确定吗？", isPresented: Binding(get: { edit.confirmZeroPrice }, set: { if !$0 { edit.cancelZeroPrice() } })) {
@@ -507,6 +516,26 @@ struct EditProductView: View {
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.line, lineWidth: 2))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("edit.pack.\(b.barcode)")
+    }
+
+    /// 「加整箱码」：整箱码列表下面，点按区 ≥ 56pt
+    private var addPackButton: some View {
+        Button { focus = nil; addingPack = true } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "plus").font(.system(size: 24, weight: .bold)).accessibilityHidden(true)
+                Text("加整箱码").font(TypeScale.body.weight(.bold)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "barcode.viewfinder").font(.system(size: 24, weight: .semibold)).accessibilityHidden(true)
+            }
+            .foregroundStyle(Tokens.Palette.ink)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.ink, lineWidth: 2.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityLabel("加整箱码")
+        .accessibilityIdentifier("edit.pack.add")
     }
 
     private func save(confirmedZero: Bool = false) {

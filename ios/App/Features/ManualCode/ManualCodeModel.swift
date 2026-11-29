@@ -29,17 +29,31 @@ final class ManualCodeModel {
 
     static let invalidCharacterHint = "条码只能是数字和字母"
 
-    init(db: LocalDB) { self.db = db }
+    /// 收没登记的码（改商品页「加整箱码」，§14 H08）：输条码时不自动选候选，没点候选时主按钮交出输入框里的码本身
+    /// （满 8 位起）；点了候选还是交候选的代表条码。卖出、进货、盘点不开
+    let acceptsNew: Bool
+
+    init(db: LocalDB, acceptsNew: Bool = false) {
+        self.db = db
+        self.acceptsNew = acceptsNew
+    }
 
     // MARK: 读
 
     var candidates: [BarcodeMatch.Candidate] { match.shown }
-    var canPick: Bool { selected != nil }
+    var canPick: Bool { selected != nil || newCode != nil }
+
+    /// 收新码时、没点候选：交出去的就是输入框里的码；不收新码或不够 8 位是 nil
+    var newCode: String? {
+        guard acceptsNew, tab == .code, selected == nil, hint == nil, input.count >= BarcodeMatch.minPrefixLength else { return nil }
+        return input
+    }
 
     /// 输条码时输入框下面那句话
     var codeHint: String {
         if let hint { return hint }
         if input.count < BarcodeMatch.minPrefixLength { return "输满 \(BarcodeMatch.minPrefixLength) 位就列出来，点对的那个" }
+        if acceptsNew { return match.candidates.isEmpty ? "本机没有这个码。输完整了按「用这个码」" : "输完整了按「用这个码」；要挑下面的就点它" }
         if match.candidates.isEmpty { return "本机没有这个码开头的商品" }
         if match.moreCount > 0 { return "还有 \(match.moreCount) 个，接着输" }
         return "输几位就列出来，点对的那个"
@@ -125,7 +139,7 @@ final class ManualCodeModel {
 
     private func refreshCode() {
         match = (try? db.prefixMatch(input)) ?? .notListed
-        selected = match.autoSelect?.conversion
+        selected = acceptsNew ? nil : match.autoSelect?.conversion
     }
 
     // MARK: 按名称找
@@ -143,7 +157,7 @@ final class ManualCodeModel {
 
     /// 「就是它，加进去」：交出选中那一个的代表条码；没选中是 nil（按钮本来也是灰的）
     func pick() -> String? {
-        guard let s = selected else { return nil }
+        guard let s = selected else { return newCode }
         return s.barcode.barcode
     }
 }
