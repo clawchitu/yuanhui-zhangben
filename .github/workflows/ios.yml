@@ -36,7 +36,7 @@ jobs:
   ios-ci:
     name: ios-ci
     runs-on: [self-hosted, macOS, yuanhui]
-    timeout-minutes: 75   # 全量约 60 分钟（D-S22b-1）；PR 选测约 10–15 分钟
+    timeout-minutes: 100  # 全量约 76 分钟（D-1129-1）；PR 选测约 10–15 分钟
     defaults:
       run:
         working-directory: ios
@@ -85,7 +85,7 @@ jobs:
         # 模拟器上本地签名（ad-hoc，不用证书和描述文件）：不签名的 App 写钥匙串会得到 -34018（errSecMissingEntitlement），
         # S21 登录后令牌进钥匙串，S21UITests 要靠它（§8 S21）
         # -collect-test-diagnostics never：测试全过后 xcodebuild 仍会跑 `simctl diagnose`，在这台 Mac 上每次卡满 600 秒超时，
-        # 三次 xcodebuild 共多出约 30 分钟，把 75 分钟时限撑爆（D-1126-1）
+        # 三次 xcodebuild 共多出约 30 分钟，把当时 75 分钟的时限撑爆（D-1126-1）
         # 不开并行测试（-parallel-testing-enabled）：PR #73 第一次试 2 路并行，两台克隆首次启动的系统进程把这台共用的 Mac
         # 压到 load 100+，UI 测试 35 分钟没跑完（克隆停在 Safari 返回后的白屏），改回单台串行
         # NSUnbufferedIO：xcodebuild 输出接管道时按块缓冲，日志里几十分钟看不到进度
