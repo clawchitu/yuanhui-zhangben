@@ -33,8 +33,9 @@ if [ "$DRY_RUN" = 0 ]; then
   check_acr "$ACR"; check_host "$ECS_HOST"
 fi
 # 防护（11/26 事故：#52 发布用了只有 IP 站点的 Caddyfile，把线上 api.yuanhuishop.cn / yuanhuishop.cn 覆盖没了）：
-# 要上线的 Caddyfile 必须有 api.yuanhuishop.cn、yuanhuishop.cn、www.yuanhuishop.cn 三个站点和首页目录，否则不发（连服务器之前就拒）
-for site in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn; do
+# 要上线的 Caddyfile 必须有 api.yuanhuishop.cn、yuanhuishop.cn、www.yuanhuishop.cn 三个站点和首页目录，否则不发（连服务器之前就拒）。
+# 11/30 起还要有 baoxiao.yuanhuishop.cn（另一个项目「出差报销小助手」的站点，同一台 Caddy；从没有它的旧分支发布会把它覆盖掉，#93 Codex 建议）
+for site in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn baoxiao.yuanhuishop.cn; do
   grep -qE "^${site//./\\.}[[:space:]]*\{" "$HERE/Caddyfile.ip" || die2 "Caddyfile.ip 里没有 $site 站点：备案的域名站点会被覆盖掉，拒绝发布"
 done
 # S30：隐私政策、支持页（App Store Connect 填的 URL）和审核用条码页也必须在，缺了上架材料就是 404

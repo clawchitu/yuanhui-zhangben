@@ -67,6 +67,37 @@ api.yuanhuishop.cn {
 	import common
 }
 
+# 出差报销小助手（另一个项目 clawchitu/baoxiao，不归元辉：单独的 compose 项目 /opt/baoxiao，单独的库和角色）。
+# 它的容器接在 edge 网络的固定地址 172.30.0.4:8000（元辉 caddy .2、api .3，动态地址只在 .128/25）。
+# 只在这里加一个站点块，不改上面元辉的任何站点；不套用 (common)：那段 CSP 是 default-src 'none'、请求体上限 2 MB、只放行 /v1，
+# 报销助手是网页应用，要传最大 15 MB 的发票。CSP、X-Frame-Options 等由报销助手自己给，这里只加 HSTS、nosniff、去掉 Server。
+# DNS：baoxiao A → 47.117.184.253（黄总账号云解析，11/29 加）。证书 Let's Encrypt 正常证书，Caddy 自动续期。
+baoxiao.yuanhuishop.cn {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+		}
+	}
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy 172.30.0.4:8000 {
+		# 写成 Caddy 看到的对端地址（全局没配 trusted_proxies，客户端自带的 XFF 本来就不往下传，这里显式写明）；
+		# 报销助手的 uvicorn 只信 172.30.0.2 给的 X-Forwarded-For
+		header_up X-Forwarded-For {remote_host}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
 # tools.yuanhuishop.cn（黄总的发票工具）不在本计划范围（§9.3 第 8 步），这里只预留位置：没有解析、没有站点。
 
 # 根域名：静态首页、隐私政策、支持页、审核用条码页（deploy/site，发布时装到宿主 /opt/yuanhui/caddy/site，容器里 /etc/caddy/site）。

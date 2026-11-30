@@ -352,7 +352,7 @@ LC_ALL=C grep -nE '^[^#]*\$[A-Za-z_][A-Za-z0-9_]*[^ -~]' "$HERE"/../*.sh > "$T/o
 check "没有这种写法（见上面的行）" [ ! -s "$T/out" ]
 
 t "11/26 事故防护：要上线的 Caddyfile 缺任一备案域名站点（或没有首页）就拒绝发布，连服务器之前就退出 2"
-for missing in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn site privacy.html support.html review-barcodes.html; do
+for missing in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn baoxiao.yuanhuishop.cn site privacy.html support.html review-barcodes.html; do
   setup
   cp -R "$HERE/.." "$T/dcopy"
   if [ "$missing" = site ]; then rm -rf "$T/dcopy/site"
@@ -375,8 +375,8 @@ for page in privacy.html support.html; do
 done
 check "仓库里的 site 页面没有「待填」" no grep -q "待填" "$HERE"/../site/*.html
 
-t "仓库里的 Caddyfile.ip 三个域名站点都在（和线上一致），正常发布不受防护影响"
-for site in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn; do
+t "仓库里的 Caddyfile.ip 四个域名站点都在（和线上一致），正常发布不受防护影响"
+for site in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn baoxiao.yuanhuishop.cn; do
   check "有 ${site}" grep -qE "^${site//./\\.}[[:space:]]*\\{" "$HERE/../Caddyfile.ip"
 done
 
