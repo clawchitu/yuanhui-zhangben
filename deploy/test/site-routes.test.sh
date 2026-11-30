@@ -7,7 +7,8 @@
 #   /v1/sync、/healthz、/nope、/privacy/ → 404（根域名不反代 api）；
 #   https://www.yuanhuishop.cn/privacy → 301 到 https://yuanhuishop.cn/privacy；http → 308 到 https。
 #   报销助手站点 baoxiao.yuanhuishop.cn：上游 172.30.0.4:8000 换成本机一个假服务，反代 200、带 HSTS 不带 Server、
-#   X-Forwarded-For 被覆盖成对端地址、5 MB 请求体放行、25 MB 被 413 挡住、http → 308。
+#   客户端自带的 X-Forwarded-For 不往上游传（上游只看到 Caddy 写的对端地址）、5 MB 和约 19 MB（15 MB 发票加 multipart 开销的余量）
+#   请求体放行、25 MB 被 413 挡住、http → 308。
 # 用法（仓库根）：deploy/test/site-routes.test.sh。要本机有 caddy（brew install caddy）；没有就退出 2，不算通过。
 # 发布前在部署机上跑；发布后再按 runbook 打线上 4 个地址和三个新页面。
 set -euo pipefail
@@ -110,7 +111,7 @@ echo "报销助手站点 baoxiao.yuanhuishop.cn（上游换成本机假服务）
 bx() { curl -sk --resolve "baoxiao.yuanhuishop.cn:$HP:127.0.0.1" "$@"; }
 r=$(bx -o "$tmp/body" -w '%{http_code}' -H 'X-Forwarded-For: 6.6.6.6' "https://baoxiao.yuanhuishop.cn:$HP/healthz")
 want "https://baoxiao.yuanhuishop.cn/healthz → 200（反代到上游）" "$r" 200
-want "上游收到的 X-Forwarded-For 被覆盖成对端地址" "$(cat "$tmp/body")" "/healthz 127.0.0.1 0"
+want "客户端自带的 X-Forwarded-For 不往上游传，上游只看到对端地址" "$(cat "$tmp/body")" "/healthz 127.0.0.1 0"
 h=$(bx -D - -o /dev/null "https://baoxiao.yuanhuishop.cn:$HP/" | tr -d '\r')
 want "带 HSTS" "$(echo "$h" | grep -ci '^strict-transport-security: max-age=31536000')" 1
 want "不带 Server 头" "$(echo "$h" | grep -ci '^server:' || true)" 0
@@ -118,6 +119,9 @@ want "不套用元辉 api 的 CSP（由报销助手自己给）" "$(echo "$h" | 
 head -c $((5 * 1024 * 1024)) /dev/zero > "$tmp/5m"
 r=$(bx -o "$tmp/body" -w '%{http_code}' --data-binary "@$tmp/5m" "https://baoxiao.yuanhuishop.cn:$HP/api/upload")
 want "5 MB 请求体放行" "$r $(cut -d' ' -f3 "$tmp/body")" "200 5242880"
+head -c $((19 * 1024 * 1024)) /dev/zero > "$tmp/19m"
+r=$(bx -o "$tmp/body" -w '%{http_code}' --data-binary "@$tmp/19m" "https://baoxiao.yuanhuishop.cn:$HP/api/upload")
+want "约 19 MB 请求体放行（上限被调小到 15 MB 附近会被这条抓住）" "$r $(cut -d' ' -f3 "$tmp/body")" "200 19922944"
 head -c $((25 * 1024 * 1024)) /dev/zero > "$tmp/25m"
 r=$(bx -o /dev/null -w '%{http_code}' --data-binary "@$tmp/25m" "https://baoxiao.yuanhuishop.cn:$HP/api/upload" || true)
 want "25 MB 请求体被挡（413）" "$r" 413

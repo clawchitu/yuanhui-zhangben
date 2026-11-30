@@ -88,7 +88,8 @@ baoxiao.yuanhuishop.cn {
 		max_size 20MB
 	}
 	reverse_proxy 172.30.0.4:8000 {
-		# 覆盖成 Caddy 看到的对端地址；报销助手的 uvicorn 只信 172.30.0.2 给的 X-Forwarded-For
+		# 写成 Caddy 看到的对端地址（全局没配 trusted_proxies，客户端自带的 XFF 本来就不往下传，这里显式写明）；
+		# 报销助手的 uvicorn 只信 172.30.0.2 给的 X-Forwarded-For
 		header_up X-Forwarded-For {remote_host}
 	}
 	log {
