@@ -28,6 +28,11 @@ struct SellView: View {
     @State private var checkoutHeight: CGFloat = 0
     @State private var topRowHeight: CGFloat = 0
     @State private var secondRowHeight: CGFloat = 0
+    /// 屏幕矮（iPhone SE）+ 大字时最上面那一行放不下（t-20，真机 11/26 同款）：这一行的名称收几档。
+    /// 0 = 原样（长名换行到底）；1 = 名称最多两行；2 = 名称一行。按行 id 记，换了最上面那一行才从 0 重新量，不来回跳
+    @State private var topFit: (line: UUID?, level: Int) = (nil, 0)
+    /// 最上面那一行最多能有多高：取景框收到最矮（72pt）时，顶栏、清单上留白、结算条之外剩下的
+    @State private var topRowBudget: CGFloat = .infinity
     private let fixture: SellFixture
 
     init(db: LocalDB, fixture: SellFixture) {
@@ -40,6 +45,13 @@ struct SellView: View {
     /// 面板 / 手输页一关，`covered` 变回假：`HIDKeyCaptureView.isActive` 变真时当场 `reclaim()` 抢回第一响应者
     /// （不只靠键盘收起的通知），关掉后不点屏幕直接扣扳机照样进（§14 S14-4）
     private var covered: Bool { showManual || showDiscount || priceLine != nil || model.registerCode != nil }
+
+    /// 最上面那一行比能给的高度高（结算条会盖住加减按钮）：名称收一档，量了还高再收一档，最多收到一行
+    private func fitTopRow() {
+        guard let id = model.displayLines.first?.id, topRowHeight > 0 else { return }
+        if topFit.line != id { topFit = (id, 0) }
+        if topRowHeight > topRowBudget + 0.5, topFit.level < 2 { topFit.level += 1 }
+    }
 
     /// 相机区上沿至少要在哪：顶栏 + 清单上留白 + 最上面两行（只有一行时就一行）+ 结算条。取景框收矮让出来，
     /// 前两行（刚扫的和上一件）整行露在结算条上面，不用滚，看得到这一单（§14 H03，取代 S16-13）。
@@ -57,6 +69,7 @@ struct SellView: View {
     var body: some View {
         GeometryReader { geo in
             let layout = ScanLayout(size: geo.size, insets: geo.safeAreaInsets, compact: compactFinder, minTop: reservedTop)
+            let budget = ScanLayout.maxTop(height: geo.size.height) - modeBarHeight - Self.basketTopPadding - checkoutHeight
             VStack(spacing: 0) {
                 ModeBar(title: "卖出", mode: .sell, pendingCount: app.figures.pendingCount, onBack: { dismiss() })
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { modeBarHeight = $0 }
@@ -69,7 +82,10 @@ struct SellView: View {
                             onTorch: toggleTorch, onManual: { showManual = true })
             }
             .animation(.easeOut(duration: 0.2), value: compactFinder)
+            .onChange(of: budget, initial: true) { _, b in topRowBudget = b; fitTopRow() }
         }
+        .onChange(of: topRowHeight) { _, _ in fitTopRow() }
+        .onChange(of: model.displayLines.first?.id) { _, id in if id != topFit.line { topFit = (id, 0) } }
         .background(Tokens.Palette.paper.ignoresSafeArea())
         .animation(.easeOut(duration: 0.2), value: model.done)
         .overlay(alignment: .bottomLeading) { probe }
@@ -189,7 +205,9 @@ struct SellView: View {
                         // 上留白放在锚点下面：滚回顶（scrollTo 锚点）时留白也露出来
                         VStack(spacing: Self.rowSpacing) {
                             ForEach(Array(model.displayLines.enumerated()), id: \.element.id) { i, line in
-                                BasketLineRow(line: line, model: model, isTop: i == 0, onPrice: { priceLine = line })
+                                BasketLineRow(line: line, model: model, isTop: i == 0,
+                                              nameFit: i == 0 && topFit.line == line.id ? topFit.level : 0,
+                                              onPrice: { priceLine = line })
                                     .background {
                                         // 换了一行到第 1 / 第 2 位时这个量高的视图是新插进来的，当场量一次（同高的行挪上来也量得到）
                                         if i == 0 {
@@ -310,6 +328,8 @@ struct BasketLineRow: View {
     let line: Basket.Line
     let model: SellModel
     var isTop = false
+    /// 名称收几档（t-20，只给屏幕矮时最上面那一行）：0 原样；1 最多两行、字小一号；2 一行、字小一号（尾巴省略）
+    var nameFit = 0
     /// 点单价：本单改价（§14 H04）
     var onPrice: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -325,8 +345,10 @@ struct BasketLineRow: View {
                           ref: Thumb.ref(line.conversion.product), size: 40)
                 }
                 Text(line.name)
-                    .font(TypeScale.body.weight(.bold))
+                    .font(nameFit > 0 ? TypeScale.secondary.weight(.bold) : TypeScale.body.weight(.bold))
                     .foregroundStyle(Tokens.Palette.ink)
+                    .lineLimit(nameFit == 0 ? nil : (nameFit == 1 ? 2 : 1))
+                    .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                     .padding(.trailing, stacked ? 10 : 0)

@@ -306,6 +306,8 @@ struct EditProductView: View {
     @State private var fillingCost = false
     /// 「加整箱码」整屏页（§14 H08）
     @State private var addingPack = false
+    /// 点了商品图：换商品图（重新选候选、拍一张、从相册选；t-19）
+    @State private var replacingImage = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -313,7 +315,9 @@ struct EditProductView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     nameRow
-                    Text("图是查条码时自动下载的；没有图就显示名字的头一个字")
+                    Text(imageBarcode != nil && model.imageChanges != nil
+                         ? "点图可以换：从网上找的图里选，或者拍一张；没有图就显示名字的头一个字"
+                         : "图是查条码时自动下载的；没有图就显示名字的头一个字")
                         .font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                     priceRow
@@ -387,6 +391,12 @@ struct EditProductView: View {
                         onDone: { addingPack = false; Task { await edit.reloadDetail() } },
                         onClose: { addingPack = false })
         }
+        // 换商品图（t-19）：和进货页商品卡同一个页；整屏，理由同上
+        .fullScreenCover(isPresented: $replacingImage) {
+            if let code = imageBarcode, let changes = model.imageChanges {
+                ReplaceImageSheet(productId: edit.product.id, barcode: code, changes: changes)
+            }
+        }
         // 补完进价回来：重读这个商品，平均进价显示新值
         .onChange(of: fillingCost) { _, on in if !on { Task { await edit.reloadDetail() } } }
         .alert("卖价是 0 元，确定吗？", isPresented: Binding(get: { edit.confirmZeroPrice }, set: { if !$0 { edit.cancelZeroPrice() } })) {
@@ -423,10 +433,35 @@ struct EditProductView: View {
 
     private var divider: some View { Rectangle().fill(Tokens.Palette.line).frame(height: 1.5) }
 
+    /// 换图用哪个条码问候选：单个的码优先，没有就用整箱码；一个码都没有（不该有）就不给换
+    private var imageBarcode: String? {
+        (edit.detail.barcodes.first { !$0.isPack } ?? edit.detail.barcodes.first)?.barcode
+    }
+
+    /// 商品图：家用、开关开着、有条码时点一下换图（t-19，和进货页商品卡一样右下角一个小相机）
+    @ViewBuilder private var productThumb: some View {
+        let thumb = Thumb(initial: ProductNaming.isPlaceholder(edit.product.name) ? nil : edit.product.name.first.map(String.init),
+                          ref: Thumb.ref(edit.product), size: 80, fill: Tokens.Palette.line.opacity(0.6))
+        if model.imageChanges != nil, imageBarcode != nil {
+            Button { focus = nil; replacingImage = true } label: {
+                thumb.overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "camera.circle.fill")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(.white, Tokens.Palette.ink)
+                        .offset(x: 6, y: 6)
+                }
+            }
+            .buttonStyle(PressDimStyle())
+            .accessibilityLabel("换商品图")
+            .accessibilityIdentifier("edit.image")
+        } else {
+            thumb
+        }
+    }
+
     private var nameRow: some View {
         HStack(spacing: 12) {
-            Thumb(initial: ProductNaming.isPlaceholder(edit.product.name) ? nil : edit.product.name.first.map(String.init),
-                  ref: Thumb.ref(edit.product), size: 80, fill: Tokens.Palette.line.opacity(0.6))
+            productThumb
             TextField("", text: $edit.name, axis: .vertical)
                 .font(TypeScale.body.weight(.bold))
                 .lineLimit(1...3)

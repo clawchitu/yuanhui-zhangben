@@ -84,6 +84,11 @@ struct ScanLayout: Equatable {
         bandHeight = max(minBand, size.height - top).rounded()
     }
 
+    /// 取景框收到最矮时，相机区上沿最低能到哪（安全区坐标）：再往下就要压到取景框和按钮了（t-20）
+    static func maxTop(height: CGFloat) -> CGFloat {
+        height - bottomPadding - buttonHeight - buttonGap - minFinderHeight - topPadding
+    }
+
     /// 测试 / 预览用：没有 GeometryReader 时按 iPhone 17 的尺寸
     static let preview = ScanLayout(size: CGSize(width: 402, height: 778),
                                     insets: EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0), compact: false)

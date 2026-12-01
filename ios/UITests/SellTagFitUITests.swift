@@ -3,7 +3,8 @@ import XCTest
 /// 真机 11/26：卖出页刚扫那件的加减按钮被下面的结算条（一共 N 件 / 抹零 / 收好钱了）遮住一半。
 /// H03（黄总 11/28）去掉了大价签，改成整单清单：最新扫的那一行在最上面（黄底）。
 /// 验收：不管名字多长、开不开大字模式、是不是最大辅助字号，不滚动时最上面那一行（名称、单价、加减、删）都整个露在
-/// 清单区里（结算条上面），点「+」真的加一件。iPhone 17 上跑；也可在 iPhone SE（第 3 代）上跑。
+/// 清单区里（结算条上面），点「+」真的加一件。iPhone 17 上跑；改卖出页布局时也要在 iPhone SE（第 3 代）上跑一遍
+/// （t-20：CI 只跑 iPhone 17，SE 上大字模式长名的加减按钮被结算条盖住没被拦住；屏幕放不下时名称收到两行、一行）。
 /// 码由 Debug 的 FakeScanner 喂进扫码层（和真扫码同一条路）
 @MainActor
 final class SellTagFitUITests: XCTestCase {
@@ -79,8 +80,9 @@ final class SellTagFitUITests: XCTestCase {
         XCTAssertLessThanOrEqual(r.maxY, c.minY + 0.5, "\(ctx)：最上面那一行整行在结算条上面 \(r) / 结算条 \(c)")
         XCTAssertTrue(row.buttons.matching(NSPredicate(format: "label BEGINSWITH '删掉 '")).firstMatch.isHittable, "\(ctx)：「删」能点")
         XCTAssertGreaterThanOrEqual(s.minY, r.minY - 0.5, "\(ctx)：加减按钮是最上面那一行的 \(s) / \(r)")
-        // 清单 ≥ 2 行、不是辅助字号（iPhone 17 标准 / 大字模式）：前两行都整行在结算条上面，看得到这一单（H03 第二轮）
-        if Set(scan).count >= 2, !ax {
+        // 清单 ≥ 2 行、不是辅助字号（iPhone 17 标准 / 大字模式）：前两行都整行在结算条上面，看得到这一单（H03 第二轮）。
+        // iPhone SE 上大字模式放不下两行（t-20：最上面那一行名称已收到一行），只要求最上面那一行
+        if Set(scan).count >= 2, !ax, !isSmall(app) {
             let rows = app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
                 .sorted { $0.frame.minY < $1.frame.minY }
             XCTAssertGreaterThanOrEqual(rows.count, 2, ctx)
