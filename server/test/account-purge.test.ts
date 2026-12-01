@@ -28,6 +28,7 @@ import { StoreGone } from "../src/sync/lock.ts";
 import { DELETE_GRACE_MS } from "../src/auth/session.ts";
 import { STORE_DATA_TABLES } from "../src/demo/wipe.ts";
 import { exportStoreToFile } from "../scripts/export-store.ts";
+import { monthOf, nextMonth } from "../src/reports/common.ts";
 
 let tdb: TestDb;
 let cacheRoot: string;
@@ -645,7 +646,11 @@ describe("导出包", () => {
         ),
       );
       expect(r.code, r.stderr).toBe(0);
-      expect(JSON.parse(r.stdout)).toMatchObject({ out: file, products: 2, months: ["2026-10", "2026-11"] });
+      // 命令行用的是真时钟：月份从有账的 2026-10 一直列到「现在」所在的月（北京时间）。原来写死到 2026-11，过了 12/1 就失败
+      const months: string[] = [];
+      const cur = monthOf(new Date());
+      for (let m = "2026-10"; m <= (cur > "2026-11" ? cur : "2026-11"); m = nextMonth(m)) months.push(m);
+      expect(JSON.parse(r.stdout)).toMatchObject({ out: file, products: 2, months });
       expect([...readZip(await readFile(file)).keys()]).toEqual([...EXPORT_FILES]);
       await expect(exportStoreToFile(tdb.kysely, s.storeId, file)).rejects.toThrow(/EEXIST|exists/);
       await expect(exportStoreToFile(tdb.kysely, "../etc", path.join(dir, "x.zip"))).rejects.toThrow(/店 id/);

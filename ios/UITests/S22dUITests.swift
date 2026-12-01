@@ -431,6 +431,73 @@ final class S22dUITests: XCTestCase {
         XCTAssertTrue(el(app, "stockIn.image").waitForExistence(timeout: 5), "回到商品卡")
     }
 
+    /// t-19：改商品页点商品图 → 换商品图：问的是这个商品单个的码；选第二张 → select；再点一次改拍一张 → PUT；最大辅助字号下入口点得到
+    func testEditPageReplacesImage() throws {
+        readyLookup(Array(Self.cids.prefix(2)))
+        for ax in [false, true] {
+            let app = launch(route: "products", confirmAfter: nil,
+                             extra: ["-uiFakeCamera", "-uiProductsQuery", "农夫"] + (ax ? Self.maxAX : []))
+            let water = el(app, "products.row.5EED0000-0000-4000-8000-000000000206")
+            XCTAssertTrue(water.waitForExistence(timeout: 15))
+            water.buttons["products.row.edit"].tap()
+            XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+            let image = el(app, "edit.image")
+            XCTAssertTrue(image.waitForExistence(timeout: 5), "改商品页的商品图能点")
+            XCTAssertTrue(image.isHittable, "入口在屏幕里点得到")
+            shot(app, ax ? "t19-edit-largest" : "t19-edit")
+            if ax { app.terminate(); continue }
+            image.tap()
+            XCTAssertTrue(el(app, "page.replaceImage").waitForExistence(timeout: 5))
+            wait("两张候选") { el(app, "imageChoice.option.1").exists }
+            XCTAssertTrue(stub.requests(method: "GET").contains { $0.path.contains("/6921168509256/images") }, "问的是单个的码")
+            shot(app, "t19-replace")
+            el(app, "imageChoice.option.1").tap()
+            app.buttons["imageChoice.use"].tap()
+            wait("select") { self.stub.requests(method: "POST").count == 1 }
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: stub.requests(method: "POST")[0].body) as? [String: String])
+            XCTAssertEqual(body, ["barcode": "6921168509256", "candidate_id": Self.cids[1]])
+            XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5), "回到改商品页")
+            image.tap()
+            XCTAssertTrue(el(app, "page.replaceImage").waitForExistence(timeout: 5))
+            shoot(app)
+            wait("PUT") { self.stub.requests(method: "PUT").count == 1 }
+            XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5), "回到改商品页")
+            app.terminate()
+        }
+    }
+
+    /// t-19（Opus #94 必须修 1 的回归）：换图页开着时开关被关掉（同回前台取配置拿到「关」），换图页照样在、
+    /// 「不换了」能关掉回到改商品页；回来以后图上的入口没了（开关确实关了）
+    func testEditPageReplaceSurvivesSwitchOff() {
+        readyLookup(Array(Self.cids.prefix(2)))
+        let app = launch(route: "products", confirmAfter: nil, extra: ["-uiProductsQuery", "农夫", "-uiImagesOffAfter", "12"])
+        let water = el(app, "products.row.5EED0000-0000-4000-8000-000000000206")
+        XCTAssertTrue(water.waitForExistence(timeout: 15), "商品页有农夫山泉")
+        water.buttons["products.row.edit"].tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5), "进了改商品页")
+        el(app, "edit.image").tap()
+        XCTAssertTrue(el(app, "page.replaceImage").waitForExistence(timeout: 5), "开了换图页")
+        idle(14)
+        shot(app, "t19-replace-after-off")
+        XCTAssertTrue(el(app, "page.replaceImage").exists, "开关关掉以后换图页还在，不是空白")
+        let skip = app.buttons["imageChoice.skip"]
+        XCTAssertTrue(skip.exists && skip.isHittable, "「不换了」能点")
+        skip.tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5), "回到改商品页")
+        XCTAssertFalse(el(app, "edit.image").exists, "开关已经关了：图上的入口没了")
+        XCTAssertEqual(stub.requests(method: "POST").count + stub.requests(method: "PUT").count, 0, "「不换了」不发")
+    }
+
+    /// t-19：开关关着时改商品页的图不能点
+    func testEditPageNoImageEntryWhenOff() {
+        let app = launch(route: "products", confirmAfter: nil, off: true, extra: ["-uiProductsQuery", "农夫"])
+        let water = el(app, "products.row.5EED0000-0000-4000-8000-000000000206")
+        XCTAssertTrue(water.waitForExistence(timeout: 15))
+        water.buttons["products.row.edit"].tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+        XCTAssertFalse(el(app, "edit.image").exists)
+    }
+
     /// 换图页开着时扫码枪来的码不换掉商品卡；关掉以后扫码枪接着能用，新扫的商品照常记上进货（自审必须修 1：换图入口加进了进货页的扫码闸门）
     func testStockInScanPausedWhileReplacingThenResumes() {
         readyLookup(Array(Self.cids.prefix(2)))

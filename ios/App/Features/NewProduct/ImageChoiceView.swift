@@ -209,7 +209,7 @@ struct ImageChoiceView: View {
     }
 }
 
-/// 进货页商品卡上点商品图：重新选候选图、重新拍照或从相册选（S22d，Fable 方案 4；商品详情页 S25 之前先放这里）。
+/// 进货页商品卡、改商品页（t-19）上点商品图：重新选候选图、重新拍照或从相册选（S22d，Fable 方案 4）。
 /// 只问一次候选（不轮询）。选好、拍好就关掉；换图走同一套暂存和重发
 struct ReplaceImageSheet: View {
     @Environment(\.dismiss) private var dismiss
