@@ -434,9 +434,7 @@ struct EditProductView: View {
     private var divider: some View { Rectangle().fill(Tokens.Palette.line).frame(height: 1.5) }
 
     /// 换图用哪个条码问候选：单个的码优先，没有就用整箱码；一个码都没有（不该有）就不给换
-    private var imageBarcode: String? {
-        (edit.detail.barcodes.first { !$0.isPack } ?? edit.detail.barcodes.first)?.barcode
-    }
+    private var imageBarcode: String? { EditProductModel.imageBarcode(edit.detail.barcodes) }
 
     /// 商品图：家用、开关开着、有条码时点一下换图（t-19，和进货页商品卡一样右下角一个小相机）
     @ViewBuilder private var productThumb: some View {

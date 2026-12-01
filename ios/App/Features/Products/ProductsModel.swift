@@ -76,6 +76,11 @@ final class ProductsModel {
 /// 存的时候只发改了的字段（`product_edit` 逐字段后写者赢，S04-4），本地先改，扫码、按名称找马上用新价。
 @MainActor @Observable
 final class EditProductModel {
+    /// 换商品图（t-19）问候选用哪个条码：单个的码优先，没有就用整箱码；一个码都没有就不给换
+    nonisolated static func imageBarcode(_ barcodes: [BarcodeRecord]) -> String? {
+        (barcodes.first { !$0.isPack } ?? barcodes.first)?.barcode
+    }
+
     let db: LocalDB
     private(set) var detail: ProductDetail
     let storeLowDefault: Int64
