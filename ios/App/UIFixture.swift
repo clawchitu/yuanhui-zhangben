@@ -265,6 +265,7 @@ extension UIFixture {
     ///   -uiImages http://localhost:端口   下载器连这个地址（UI 测试的桩），演示商品全部当作 image_ver = 1，先清空缓存目录
     ///   -uiImagesOff                      开关当作关（显示首字、不请求）
     ///   -uiImagesPrefetch                 启动就预取一轮（当作同步刚成功）
+    ///   -uiImagesOffAfter 秒              启动后过这么多秒把开关关掉（走 `setEnabled`，和回前台取配置拿到「关」同一条路，t-19）
     @MainActor static func fixtureImages(db: LocalDB, session: LocalSession, args: [String]) throws -> ProductImages? {
         guard let raw = value(for: "-uiImages", in: args), let base = URL(string: raw),
               APIBase.accept(raw, policy: APIEnvironment.policy) != nil else { return nil }
@@ -273,6 +274,12 @@ extension UIFixture {
         try? FileManager.default.removeItem(at: root)
         let images = ProductImages(db: db, disk: ProductImageDisk(root: root, storeId: session.storeId), enabled: !args.contains("-uiImagesOff"),
                                    blocked: false, base: { base }, token: { "fixture-token" }, syncBusy: { false })
+        if let s = value(for: "-uiImagesOffAfter", in: args).flatMap(Double.init) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(s))
+                images.setEnabled(false)
+            }
+        }
         // S22d：家用夹具也能选图（查码、候选、选图都打这个地址）；暂存目录先清空
         if Capabilities(role: session.role).has(.productImages), let api = fixtureAPI(base: raw) {
             let pending = PendingImageStore(storeId: session.storeId)

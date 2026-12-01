@@ -466,6 +466,28 @@ final class S22dUITests: XCTestCase {
         }
     }
 
+    /// t-19（Opus #94 必须修 1 的回归）：换图页开着时开关被关掉（同回前台取配置拿到「关」），换图页照样在、
+    /// 「不换了」能关掉回到改商品页；回来以后图上的入口没了（开关确实关了）
+    func testEditPageReplaceSurvivesSwitchOff() {
+        readyLookup(Array(Self.cids.prefix(2)))
+        let app = launch(route: "products", confirmAfter: nil, extra: ["-uiProductsQuery", "农夫", "-uiImagesOffAfter", "12"])
+        let water = el(app, "products.row.5EED0000-0000-4000-8000-000000000206")
+        XCTAssertTrue(water.waitForExistence(timeout: 15), "商品页有农夫山泉")
+        water.buttons["products.row.edit"].tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5), "进了改商品页")
+        el(app, "edit.image").tap()
+        XCTAssertTrue(el(app, "page.replaceImage").waitForExistence(timeout: 5), "开了换图页")
+        idle(14)
+        shot(app, "t19-replace-after-off")
+        XCTAssertTrue(el(app, "page.replaceImage").exists, "开关关掉以后换图页还在，不是空白")
+        let skip = app.buttons["imageChoice.skip"]
+        XCTAssertTrue(skip.exists && skip.isHittable, "「不换了」能点")
+        skip.tap()
+        XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5), "回到改商品页")
+        XCTAssertFalse(el(app, "edit.image").exists, "开关已经关了：图上的入口没了")
+        XCTAssertEqual(stub.requests(method: "POST").count + stub.requests(method: "PUT").count, 0, "「不换了」不发")
+    }
+
     /// t-19：开关关着时改商品页的图不能点
     func testEditPageNoImageEntryWhenOff() {
         let app = launch(route: "products", confirmAfter: nil, off: true, extra: ["-uiProductsQuery", "农夫"])
