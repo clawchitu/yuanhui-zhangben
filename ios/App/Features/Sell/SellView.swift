@@ -50,7 +50,12 @@ struct SellView: View {
     private func fitTopRow() {
         guard let id = model.displayLines.first?.id, topRowHeight > 0 else { return }
         if topFit.line != id { topFit = (id, 0) }
-        if topRowHeight > topRowBudget + 0.5, topFit.level < 2 { topFit.level += 1 }
+        topFit.level = Self.nextNameFit(level: topFit.level, rowHeight: topRowHeight, budget: topRowBudget)
+    }
+
+    /// 名称档位：这一行比能给的高度高就收一档，最多收到 2（一行）；放得下就不动（只收不放，免得来回跳）
+    nonisolated static func nextNameFit(level: Int, rowHeight: CGFloat, budget: CGFloat) -> Int {
+        rowHeight > budget + 0.5 && level < 2 ? level + 1 : level
     }
 
     /// 相机区上沿至少要在哪：顶栏 + 清单上留白 + 最上面两行（只有一行时就一行）+ 结算条。取景框收矮让出来，

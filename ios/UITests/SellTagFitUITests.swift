@@ -82,7 +82,7 @@ final class SellTagFitUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(s.minY, r.minY - 0.5, "\(ctx)：加减按钮是最上面那一行的 \(s) / \(r)")
         // 清单 ≥ 2 行、不是辅助字号（iPhone 17 标准 / 大字模式）：前两行都整行在结算条上面，看得到这一单（H03 第二轮）。
         // iPhone SE 上大字模式放不下两行（t-20：最上面那一行名称已收到一行），只要求最上面那一行
-        if Set(scan).count >= 2, !ax, !isSmall(app) {
+        if Set(scan).count >= 2, !ax, !(isSmall(app) && largeText) {
             let rows = app.descendants(matching: .any).matching(identifier: "sell.line").allElementsBoundByIndex
                 .sorted { $0.frame.minY < $1.frame.minY }
             XCTAssertGreaterThanOrEqual(rows.count, 2, ctx)
@@ -100,7 +100,7 @@ final class SellTagFitUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(finder.height, 72 - 0.5, "\(ctx)：取景框最矮 72pt \(finder)")
         XCTAssertGreaterThanOrEqual(finder.minY, c.maxY - 0.5, "\(ctx)：取景框在结算条下面 \(finder) / \(c)")
         XCTAssertTrue(app.buttons["sell.torch"].isHittable && app.buttons["scanner.manual"].isHittable, "\(ctx)：相机按钮能点")
-        // 名称整个看得到（长名换行，不截断）
+        // 名称所在的那一层整个在结算条上面（长名换行；屏幕矮放不下时收到两行、一行，尾巴省略，t-20）
         let name = row.staticTexts.allElementsBoundByIndex.first { $0.label.count > 1 } ?? row.staticTexts.firstMatch   // 前面可能有小图上的首字
         XCTAssertTrue(name.exists, ctx)
         XCTAssertGreaterThanOrEqual(name.frame.minY, b.minY - 0.5, "\(ctx)：名称在篮子区里")

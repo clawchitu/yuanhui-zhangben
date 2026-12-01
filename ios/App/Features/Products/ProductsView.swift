@@ -306,8 +306,14 @@ struct EditProductView: View {
     @State private var fillingCost = false
     /// 「加整箱码」整屏页（§14 H08）
     @State private var addingPack = false
-    /// 点了商品图：换商品图（重新选候选、拍一张、从相册选；t-19）
-    @State private var replacingImage = false
+    /// 点了商品图：换商品图（重新选候选、拍一张、从相册选；t-19）。点的那一刻把条码和换图会话存下来，
+    /// 整屏页的内容不再看开关：换图页开着时开关被关掉（回前台取配置），页面不会变成关不掉的空白（Opus #94 必须修 1）
+    @State private var replacing: ReplaceTarget?
+    struct ReplaceTarget: Identifiable {
+        let barcode: String
+        let changes: ImageChanges
+        var id: String { barcode }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -392,10 +398,8 @@ struct EditProductView: View {
                         onClose: { addingPack = false })
         }
         // 换商品图（t-19）：和进货页商品卡同一个页；整屏，理由同上
-        .fullScreenCover(isPresented: $replacingImage) {
-            if let code = imageBarcode, let changes = model.imageChanges {
-                ReplaceImageSheet(productId: edit.product.id, barcode: code, changes: changes)
-            }
+        .fullScreenCover(item: $replacing) { t in
+            ReplaceImageSheet(productId: edit.product.id, barcode: t.barcode, changes: t.changes)
         }
         // 补完进价回来：重读这个商品，平均进价显示新值
         .onChange(of: fillingCost) { _, on in if !on { Task { await edit.reloadDetail() } } }
@@ -440,8 +444,8 @@ struct EditProductView: View {
     @ViewBuilder private var productThumb: some View {
         let thumb = Thumb(initial: ProductNaming.isPlaceholder(edit.product.name) ? nil : edit.product.name.first.map(String.init),
                           ref: Thumb.ref(edit.product), size: 80, fill: Tokens.Palette.line.opacity(0.6))
-        if model.imageChanges != nil, imageBarcode != nil {
-            Button { focus = nil; replacingImage = true } label: {
+        if let changes = model.imageChanges, let code = imageBarcode {
+            Button { focus = nil; replacing = ReplaceTarget(barcode: code, changes: changes) } label: {
                 thumb.overlay(alignment: .bottomTrailing) {
                     Image(systemName: "camera.circle.fill")
                         .font(.system(size: 26, weight: .bold))
