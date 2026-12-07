@@ -66,6 +66,7 @@ export class MemLedger {
       unitCostFen,
       units: t.units!,
       poolQty: kBefore && qBefore > 0n ? qBefore + t.qty_delta : t.qty_delta,
+      capQty: t.qty_delta + (qBefore > 0n ? qBefore : 0n),
       soldAfter: sum(this.rows.filter((r) => r.idx > o.idx && r.type === "sale" && r.reverses === null && !r.voided)),
       fixedQty: fix === undefined ? 0n : sum(this.rows.filter((r) => r.costFixBy === fix.idx && !r.voided)),
     };

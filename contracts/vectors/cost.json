@@ -5140,6 +5140,178 @@
      "calc": "ΔT=27000；第二次进货前库存 2 个且进价已知 → Q0=2+10=12；q=15，S=5，q+S=20 > 12 → 按比例缩：货值 + roundDiv(27000×12×15, 12×20) = +20250，补记 P = roundDiv(27000×12×5, 12×20) = 6750，合计正好 27000；cost_adjust = (134250−27000+20250) − 134250 = −6750。不封顶会动 27000×20/12 = 45000"
     }
    ]
+  },
+  {
+   "id": "cost-46",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、没填进价的期初之后第一次进货：期初 10 个没填进价，进 5 个 × 58.00，卖 6 个，改成 85.00 → 整个库存跟着新价走（封顶的 Q 含入账前的 10 个）",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "opening",
+      "counted_qty": 10,
+      "unit_cost_fen": null
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "opening",
+        "qty_delta": 10,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 0,
+        "cost_missing": false,
+        "unit_cost_fen": null
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 0,
+       "c": null,
+       "k": false,
+       "u": null
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 5,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 5,
+        "amount_fen": 29000,
+        "list_amount_fen": 29000,
+        "cogs_fen": 0,
+        "value_delta_fen": 29000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 87000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 34800,
+        "value_delta_fen": -34800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 9,
+       "v": 52200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 1,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 5,
+        "amount_fen": 42500,
+        "list_amount_fen": 42500,
+        "cogs_fen": 0,
+        "value_delta_fen": 42500,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -5,
+        "amount_fen": -29000,
+        "list_amount_fen": -29000,
+        "cogs_fen": 0,
+        "value_delta_fen": -29000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 1
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 10800,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 16200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 9,
+       "v": 76500,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "进货时进价未知，这批的单价给全部 15 个定了价：den=Q0=n=5，封顶的 Q=n+入账前库存=15。ΔT=5×8500−29000=13500；q=9，S=6，q+S=15 ≤ Q 不缩：货值 + roundDiv(13500×9,5) = +24300 → 76500（9 × 85.00）；补记 P = roundDiv(13500×15,5) − 24300 = 16200（6 × 27.00）；cost_adjust = 76500 − (52200 + 13500) = 10800"
+    }
+   ]
   }
  ]
 }

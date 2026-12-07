@@ -81,6 +81,8 @@ async function factsOf(tx: StoreTx, prod: Selectable<Database["products"]>, targ
   const n = BigInt(target.qty_delta);
   let units: bigint;
   let poolQty = n;
+  // 封顶的 Q：这批的价当时给多少个货定了价（进价未知时入账前的货也在内）
+  const capQty = n + (qBefore > 0n ? qBefore : 0n);
   if (target.type === "stock_in") {
     if (target.pack_count === null || target.pack_count < 1) no("进货行没有件数", "no_target");
     units = BigInt(target.pack_count!);
@@ -101,7 +103,7 @@ async function factsOf(tx: StoreTx, prod: Selectable<Database["products"]>, targ
     .where(sql<boolean>`(flags->>'reprice_fix') IS DISTINCT FROM 'true'`)
     .executeTakeFirst();
   const fixed = fix === undefined ? null : await sumQty(entriesOf(tx, prod.id).where("cost_fix_entry_id", "=", fix.id).where("voided_at", "is", null));
-  return { unitCostFen, units, poolQty, soldAfter: -big(sold.s), fixedQty: -big(fixed?.s) };
+  return { unitCostFen, units, poolQty, capQty, soldAfter: -big(sold.s), fixedQty: -big(fixed?.s) };
 }
 
 export async function applyReprice(tx: StoreTx, ctx: LedgerContext, p: RepricePayload): Promise<Outcome> {

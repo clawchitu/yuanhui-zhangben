@@ -270,6 +270,8 @@ export interface RepriceFacts {
   units: bigint;
   /** Q0，只有进货用：这批的价当时摊给了多少个货。O 入账前进价已知且库存 > 0 → 入账前库存 + n；否则 n */
   poolQty: bigint;
+  /** 封顶用的 Q，只有进货用：这批的价当时实际给多少个货定了价 = n + max(O 入账前库存, 0)。进价未知时入账前的货也是按这批的价定的，所以不一定等于 poolQty */
+  capQty: bigint;
   /** S：O 之后未撤销的卖出原行的基本单位数之和 */
   soldAfter: bigint;
   /** F：O 那个 op 当场成本补记过、现在仍未撤销的卖出的基本单位数之和 */
@@ -279,7 +281,7 @@ export interface RepriceFacts {
 /**
  * 改进价（§5.2「改进价」，§14 H11）：把目标行（最近一次带进价的进货 / 期初）的单价改成 f.unitCostFen。
  * 每个货摊到的差价 δ = num / den（进货：ΔT / Q0；期初：b_new − b_old），只在乘完之后 roundDiv 一次：
- * 封顶：Q = 进货的 Q0 / 期初数到的数 N。q + S > Q 时（库存里混进了别的货）q、S 按比例缩到合计 Q：
+ * 封顶：Q = 进货当时定了价的货数 n + max(入账前库存, 0)（进价已知时就是 Q0）/ 期初数到的数 N。q + S > Q 时（库存里混进了别的货）q、S 按比例缩到合计 Q：
  * q' = Q × q / (q + S)，S' = Q × S / (q + S)（q ≤ 0 时 S' = Q − q）；否则 q' = q，S' = S。
  * - 货值：q > 0 → max(0, v + roundDiv(num × q', den))；q ≤ 0 → q × b_new（I3）。c = b_new，q、k 不变。
  * - 补记 P = [roundDiv(num × (q' + S'), den) − roundDiv(num × q', den)] + F × (b_new − b_old)（q ≤ 0 时方括号里是 roundDiv(num × S', den)），记在一条 cost_fix 的 cogs_fen 上（amount、value_delta 为 0）。
@@ -298,7 +300,7 @@ function repriceRaw<R>(s: CostState, target: Draft & { ref: R }, f: RepriceFacts
   let line: Draft;
   if (target.type === "stock_in") {
     const n = target.qty_delta;
-    if (n <= 0n || f.units <= 0n || f.poolQty < n) throw new CostError(`进货行的数量不对：n=${n} 件数=${f.units} Q0=${f.poolQty}`);
+    if (n <= 0n || f.units <= 0n || f.poolQty < n || f.capQty < f.poolQty) throw new CostError(`进货行的数量不对：n=${n} 件数=${f.units} Q0=${f.poolQty}`);
     const tOld = target.amount_fen;
     const tNew = f.units * f.unitCostFen;
     num = tNew - tOld;
@@ -321,12 +323,12 @@ function repriceRaw<R>(s: CostState, target: Draft & { ref: R }, f: RepriceFacts
   // 封顶（§5.2）：差价最多摊给这批的价当时摊到的那么多个货 Q（进货 Q0；期初是数到的数 N）。
   // 现有库存 q 加上之后卖掉的 S 超过 Q，说明混进了别的货（撤销了更早的卖出、盘盈）：q、S 按比例缩到合计 Q，
   // 这次改价动的钱（货值变动 + 补记）不超过 |ΔT|。库存 ≤ 0 时货值另有归位规则，S 最多算 Q − q（超卖的也是按这批的价卖的）
-  const cap = target.type === "stock_in" ? f.poolQty : f.units;
+  const cap = target.type === "stock_in" ? f.capQty : f.units;
   const over = s.q + f.soldAfter > cap;
   const scaled = (x: bigint) => (over && s.q > 0n ? roundDiv(num * cap * x, den * (s.q + f.soldAfter)) : roundDiv(num * x, den));
   const shift = scaled(s.q);
   // 已卖出的份额：库存为正时取「合计 − 库存那份」，两份不各自舍入（否则各进 0.5 分，合计会比 ΔT 多 1 分）；
-  // 封顶生效时合计正好是 num × Q / den（进货就是 ΔT）
+  // 封顶生效时合计正好是 num × Q / den（进价已知的进货就是 ΔT）
   const soldPart = s.q > 0n ? (over ? roundDiv(num * cap, den) : roundDiv(num * (s.q + f.soldAfter), den)) - shift : roundDiv(num * (over ? cap - s.q : f.soldAfter), den);
   const shifted = s.v + shift;
   const goal = s.q > 0n ? (shifted > 0n ? shifted : 0n) : s.q * bNew;

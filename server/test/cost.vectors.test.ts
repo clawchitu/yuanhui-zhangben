@@ -40,9 +40,9 @@ function toAction(a: Any, stepRows: number[][]): Action {
 }
 
 describe("cost.json", () => {
-  it("45 组，必过向量 10 组都在；有 u ≠ c 的盘盈（cost-27，§14 S05-8）；改进价 18 组（cost-28–45，§14 H11）", () => {
-    expect(cases.length).toBe(45);
-    expect(cases.filter((c) => c.steps.some((s: Any) => s.action.type === "reprice")).map((c) => c.id)).toEqual(Array.from({ length: 18 }, (_, i) => `cost-${28 + i}`));
+  it("46 组，必过向量 10 组都在；有 u ≠ c 的盘盈（cost-27，§14 S05-8）；改进价 19 组（cost-28–46，§14 H11）", () => {
+    expect(cases.length).toBe(46);
+    expect(cases.filter((c) => c.steps.some((s: Any) => s.action.type === "reprice")).map((c) => c.id)).toEqual(Array.from({ length: 19 }, (_, i) => `cost-${28 + i}`));
     const uc = cases.find((c) => c.id === "cost-27")!;
     expect([uc.initial.u !== uc.initial.c, uc.steps[0].action.type, uc.steps[0].expect.entries[0].value_delta_fen]).toEqual([true, "count", 2 * 4047]);
     expect(cases.filter((c) => c.must_pass).map((c) => c.id)).toEqual(["cost-01", "cost-02", "cost-03", "cost-04", "cost-05", "cost-06", "cost-19", "cost-21", "cost-28", "cost-31"]);
@@ -163,6 +163,14 @@ it("改价动的钱不超过这批货的差价，差 1 分也不行：进 1 件�
   }
 });
 
+it("没填进价的期初之后第一次进货改价：整个库存跟着新价走（封顶的 Q 含入账前的货）", () => {
+  const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
+  l.apply({ type: "opening", counted_qty: 10n, unit_cost_fen: null });
+  l.apply({ type: "stock_in", pack_qty: 1n, pack_count: 5n, unit_cost_fen: 5800n });
+  l.apply({ type: "reprice", target: 1, unit_cost_fen: 8500n });
+  expect(l.state.v).toBe(127500n);
+});
+
 let repriceApplied = 0;
 let repriceCapped = 0;
 /** 随机序列：撤销的目标在已有的行里取模；CostError（进货 0 个、撤销自动行）要求什么都不改 */
@@ -184,8 +192,11 @@ function run(initial: CostState, actions: Action[]) {
         const dT = main.value_delta_fen + rev.value_delta_fen;
         const fix = rows.map((r) => l.rows[r]!).find((r) => r.type === "cost_fix");
         const dB = abs(l.state.c! - before.state.c!);
-        expect(abs(l.state.v - before.state.v) + abs(fix?.cogs_fen ?? 0n) <= abs(dT) + fixedBefore * dB, `改进价动的钱超过这批货的差价：ΔT=${dT}`).toBe(true);
-        if (before.state.q + l.repriceFacts(main, a.unit_cost_fen).soldAfter > (main.type === "stock_in" ? l.repriceFacts(main, a.unit_cost_fen).poolQty : main.units!)) repriceCapped += 1;
+        // 上限：进货是 |ΔT| × Q / den（进价已知时 Q = den，就是 |ΔT|；进价未知时这批的价给整个库存定了价，Q > den）；期初是 N × |Δb| = |ΔT|
+        const ff = l.repriceFacts(main, a.unit_cost_fen);
+        const limit = main.type === "stock_in" ? roundDiv(abs(dT) * ff.capQty, ff.poolQty) : abs(dT);
+        expect(abs(l.state.v - before.state.v) + abs(fix?.cogs_fen ?? 0n) <= limit + fixedBefore * dB, `改进价动的钱超过这批货的差价：ΔT=${dT}`).toBe(true);
+        if (before.state.q + ff.soldAfter > (main.type === "stock_in" ? ff.capQty : main.units!)) repriceCapped += 1;
       }
     } catch (e) {
       if (!(e instanceof CostError)) throw e;
