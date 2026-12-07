@@ -454,7 +454,7 @@ final class ReviewProductModel {
             switch try await backend.submit(op) {
             case .applied, .held: phase = .done
             case .stale(let q, let v): phase = .stale(stockQty: q, stockVer: v)
-            case .rejected(let code): phase = .editing; error = Self.rejectMessage(code, purpose: purpose)
+            case .rejected(let code, _): phase = .editing; error = Self.rejectMessage(code, purpose: purpose)
             }
         } catch OnlineSubmitError.outboxNotDrained {
             phase = .editing; error = "还有账没传上去，等传完再\(verb)（看看网）"
