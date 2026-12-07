@@ -61,6 +61,7 @@ async function shopWithBooks(clock: TestClock, name: string) {
   const a = randomUUID();
   const b = randomUUID();
   const s1 = randomUUID();
+  const r1 = randomUUID();
   const ca = newBarcode();
   const cb = newBarcode();
   const ops = [
@@ -79,6 +80,10 @@ async function shopWithBooks(clock: TestClock, name: string) {
       ],
     }, { at: "2026-11-10T08:00:00Z" }),
     op("void", { target: { entry_id: s1 } }, { at: "2026-11-11T08:00:00Z" }),
+    // 换购（H10）：一笔留着、一笔撤掉（原行 + 自引用的冲销行）。清除要把 redeems 删在 ops 之前，否则被外键挡住
+    op("redeem", { redeem_id: randomUUID(), amount_fen: 100 }, { at: "2026-11-10T08:00:00Z" }),
+    op("redeem", { redeem_id: r1, amount_fen: 800 }, { at: "2026-11-10T08:00:00Z" }),
+    op("void", { target: { redeem_id: r1 } }, { at: "2026-11-11T08:00:00Z" }),
   ];
   const r = await syncOk(app, boss.token, { epoch: shop.epoch, ops });
   expect(r.results.map((x: { status: string }) => x.status), JSON.stringify(r.results)).toEqual(ops.map(() => "applied"));

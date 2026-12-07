@@ -19,6 +19,8 @@ final class LimitsTests: XCTestCase {
                 build = { _ = try SaleLine(entryId: uuid(1), productId: uuid(2), barcode: "6900000000001", name: "x",
                                            unitName: "个", packQty: int64(f["pack_qty"])!, packCount: int64(f["pack_count"])!,
                                            unitPriceFen: Fen(int64(f["unit_price_fen"])!)) }
+            case "redeem":
+                build = { _ = try RedeemPayload(redeemId: uuid(1), amountFen: Fen(int64(f["amount_fen"])!)) }
             default:
                 XCTFail("未知 op_type \(id)"); continue
             }

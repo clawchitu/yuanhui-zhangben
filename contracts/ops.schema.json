@@ -147,6 +147,16 @@
           "$ref": "#/$defs/payload_lot_snooze"
         }
       }
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "redeem"
+        },
+        "payload": {
+          "$ref": "#/$defs/payload_redeem"
+        }
+      }
     }
   ],
   "$defs": {
@@ -311,10 +321,23 @@
                   "$ref": "#/$defs/uuid"
                 }
               }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "redeem_id"
+              ],
+              "properties": {
+                "redeem_id": {
+                  "$ref": "#/$defs/uuid"
+                }
+              }
             }
           ]
         }
-      }
+      },
+      "description": "target 三选一：整笔卖出（batch_id）、单行流水（entry_id）、一笔换购（redeem_id，H10）"
     },
     "payload_product_upsert": {
       "type": "object",
@@ -701,6 +724,29 @@
         }
       }
     },
+    "redeem_amount_fen": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99999999,
+      "description": "换购一笔的金额，整数分，1 至 99,999,999（同单行金额上限，0 元拒，§5.0、§14 H10）"
+    },
+    "payload_redeem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "redeem_id",
+        "amount_fen"
+      ],
+      "properties": {
+        "redeem_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "amount_fen": {
+          "$ref": "#/$defs/redeem_amount_fen"
+        }
+      },
+      "description": "换购（H10）：不带商品、不动库存和货值的一笔收入，写一行 redeems（id = redeem_id）。redeem_id 已被占用 → rejected invalid 并留档。撤销用 void，target 带 redeem_id（§4.3）。向量见 vectors/limits.json"
+    },
     "op_type": {
       "enum": [
         "sale_batch",
@@ -714,7 +760,8 @@
         "product_review_complete",
         "count",
         "expiry_dispose",
-        "lot_snooze"
+        "lot_snooze",
+        "redeem"
       ]
     },
     "track_expiry": {

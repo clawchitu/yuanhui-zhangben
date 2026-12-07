@@ -69,6 +69,8 @@ final class OpsSchemaTests: XCTestCase {
             ("expiry_dispose sold_out", op(23, try ExpiryDisposePayload(lotId: uuid(0x401), handleVer: 0, actualQty: 0, action: .soldOut, entryId: uuid(0x10d)))),
             ("expiry_dispose return", op(24, try ExpiryDisposePayload(lotId: uuid(0x401), handleVer: 2, actualQty: 9_999_999, action: .return, entryId: uuid(0x10e)))),
             ("lot_snooze", op(25, try LotSnoozePayload(lotId: uuid(0x401), handleVer: 1, actualQty: 2, days: 3))),
+            ("redeem 最小", op(27, try RedeemPayload(redeemId: uuid(0x501), amountFen: Fen(1)))),
+            ("redeem 上限", op(28, try RedeemPayload(redeemId: uuid(0x502), amountFen: Fen(99_999_999)))),
         ]
     }
 

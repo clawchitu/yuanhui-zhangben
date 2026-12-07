@@ -117,6 +117,7 @@ export class Replica {
   entries = new Map<string, Any>();
   batches = new Map<string, Any>();
   lots = new Map<string, Any>();
+  redeems = new Map<string, Any>();
   cursors: Cursors = { catalog: 0, ledger: 0 };
   /** 每个 (类型, 主键, rev) 收到的次数：同一个版本收到两次 = 重 */
   seen = new Map<string, number>();
@@ -134,6 +135,7 @@ export class Replica {
     for (const e of c.entries) this.put(this.entries, "entry", e.id, e);
     for (const b of c.batches) this.put(this.batches, "batch", b.id, b);
     for (const l of c.lots) this.put(this.lots, "lot", l.id, l);
+    for (const r of c.redeems) this.put(this.redeems, "redeem", r.id, r);
     expect(body.cursors.catalog).toBeGreaterThanOrEqual(this.cursors.catalog);
     expect(body.cursors.ledger).toBeGreaterThanOrEqual(this.cursors.ledger);
     this.cursors = body.cursors;
@@ -165,6 +167,7 @@ export class Replica {
       entries: sorted(this.entries),
       batches: sorted(this.batches),
       lots: sorted(this.lots),
+      redeems: sorted(this.redeems),
     };
   }
 

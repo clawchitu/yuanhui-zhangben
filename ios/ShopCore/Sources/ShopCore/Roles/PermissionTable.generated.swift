@@ -202,6 +202,12 @@ extension PermissionTable {
             .review: PermissionCell(.allow, conditions: []),
             .revoked: PermissionCell(.held, conditions: ["occurred_at_lte_revoked_at", "within_revoke_window"])
         ]),
+        PermissionRule(id: "op:redeem", kind: "op", cells: [
+            .family: PermissionCell(.allow, conditions: []),
+            .cashier: PermissionCell(.allow, conditions: []),
+            .review: PermissionCell(.allow, conditions: []),
+            .revoked: PermissionCell(.allow, conditions: ["occurred_at_lte_revoked_at", "within_revoke_window"])
+        ]),
         PermissionRule(id: "op:product_upsert[quick]", kind: "op", cells: [
             .family: PermissionCell(.allow, conditions: []),
             .cashier: PermissionCell(.allow, conditions: ["quick_only"]),

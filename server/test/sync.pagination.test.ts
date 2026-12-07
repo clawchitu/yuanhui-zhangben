@@ -1,4 +1,5 @@
 // S04：变更序号与分页（§4.2，不变式 I7）。两条流各自游标；墓碑；拉取中途有新写入不漏不重。
+import { randomUUID } from "node:crypto";
 import fc from "fast-check";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -80,7 +81,7 @@ describe("分页", () => {
     try {
       const details = await fc.check(
         fc.asyncProperty(
-          fc.array(fc.constantFrom("new", "edit", "edit_unit", "link", "unlink", "sale", "stock_in"), { minLength: 1, maxLength: 25 }),
+          fc.array(fc.constantFrom("new", "edit", "edit_unit", "link", "unlink", "sale", "stock_in", "redeem", "redeem_void"), { minLength: 1, maxLength: 25 }),
           fc.integer({ min: 1, max: 7 }),
           fc.integer({ min: 0, max: 2 ** 31 }),
           async (script, pageSize, seed) => {
@@ -261,11 +262,11 @@ class PageCheck extends Replica {
   override apply(body: Parameters<Replica["apply"]>[0]) {
     const c = body.changes;
     expect(c.products.length + c.barcodes.length + c.removed.length).toBeLessThanOrEqual(this.size);
-    expect(c.entries.length + c.batches.length + c.lots.length).toBeLessThanOrEqual(this.size);
+    expect(c.entries.length + c.batches.length + c.lots.length + c.redeems.length).toBeLessThanOrEqual(this.size);
     // 页内按 rev 升序拼起来，且都大于请求的游标
     const revs = [...c.products, ...c.barcodes, ...c.removed].map((x: { rev: number }) => x.rev);
     expect(revs.every((r: number) => r > this.cursors.catalog && r <= body.cursors.catalog)).toBe(true);
-    const lrevs = [...c.entries, ...c.batches, ...c.lots].map((x: { rev: number }) => x.rev);
+    const lrevs = [...c.entries, ...c.batches, ...c.lots, ...c.redeems].map((x: { rev: number }) => x.rev);
     expect(lrevs.every((r: number) => r > this.cursors.ledger && r <= body.cursors.ledger)).toBe(true);
     super.apply(body);
   }
@@ -275,7 +276,7 @@ class PageCheck extends Replica {
 async function expectRevsUnique(storeId: string) {
   const k = tdb.kysely;
   const all: number[] = [];
-  for (const t of ["products", "product_barcodes", "removed", "entries", "sale_batches", "stock_lots"] as const) {
+  for (const t of ["products", "product_barcodes", "removed", "entries", "sale_batches", "stock_lots", "redeems"] as const) {
     const rows = await k.selectFrom(t).select("rev").where("store_id", "=", storeId).execute();
     all.push(...rows.map((r) => Number(r.rev)));
   }
@@ -293,6 +294,8 @@ async function runScript(app: FastifyInstance, shop: Awaited<ReturnType<typeof m
   };
   const products: string[] = [];
   const links: Array<{ barcode: string; pid: string }> = [];
+  // 换购（H10）：走真实的 redeem / void op；撤销随机挑一笔（可能已经撤过：第二次无操作）
+  const redeemIds: string[] = [];
   // 连续的商品类 op 攒成一个请求发（一个请求里按顺序逐个应用，号的先后和一个一个发完全一样），
   // 遇到直接写库的卖出 / 进货之前先发掉，保证号的先后就是脚本的先后
   let pending: Op[] = [];
@@ -329,6 +332,15 @@ async function runScript(app: FastifyInstance, shop: Awaited<ReturnType<typeof m
         if (l) await send(op("barcode_unlink", { barcode: l.barcode, product_id: l.pid }));
         break;
       }
+      case "redeem": {
+        const id = randomUUID();
+        redeemIds.push(id);
+        await send(op("redeem", { redeem_id: id, amount_fen: 1 + rnd(9999) }));
+        break;
+      }
+      case "redeem_void":
+        if (redeemIds.length > 0) await send(op("void", { target: { redeem_id: redeemIds[rnd(redeemIds.length)]! } }));
+        break;
       case "sale":
         await flush();
         await insertSale(tdb.kysely, { storeId: shop.storeId, deviceId: shop.family.id, productIds: [pid, products[rnd(products.length)]!] });

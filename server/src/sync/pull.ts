@@ -1,5 +1,5 @@
 // 拉取（§4.2）：两条独立的流，各有游标。
-// - catalog：商品、条码、墓碑；ledger：流水、批次头、保质期批次。
+// - catalog：商品、条码、墓碑；ledger：流水、批次头、保质期批次、换购（H10；和流水同一个时间窗，收银员只有本机的）。
 // - 每条流按 rev 升序，取 `rev > cursor` 的前 pageSize 行（几张表合起来算）。本店 rev 不重复（lock.ts），所以分页不会切在同一个号中间。
 // - 这一页装满了：游标 = 本页最后一行的 rev，has_more=true；没装满：游标 = 同一快照里本店的 stores.rev（被裁掉的行、
 //   另一条流的行占的号一并跳过），has_more=false。游标只进不退。
@@ -9,7 +9,7 @@ import { sql, type Kysely } from "kysely";
 import type { Database } from "../db.ts";
 import { shanghaiDay } from "../auth/guard.ts";
 import { StoreGone } from "./lock.ts";
-import { barcodeOut, batchOut, cashierRemovedVisible, entryOut, int, LEDGER_DAYS, lotOut, productOut, removedOut, type Scope } from "./projection.ts";
+import { barcodeOut, batchOut, cashierRemovedVisible, entryOut, int, LEDGER_DAYS, lotOut, productOut, redeemOut, removedOut, type Scope } from "./projection.ts";
 
 /** 每页 500 行（§4.2） */
 export const DEFAULT_PAGE_SIZE = 500;
@@ -35,6 +35,8 @@ export type Changes = {
   entries: unknown[];
   batches: unknown[];
   lots: unknown[];
+  /** 换购（H10）。不认识这个键的旧版 App 直接忽略 */
+  redeems: unknown[];
 };
 
 export interface PullOutput {
@@ -44,7 +46,7 @@ export interface PullOutput {
   total_products: number;
 }
 
-export const emptyChanges = (): Changes => ({ products: [], barcodes: [], removed: [], entries: [], batches: [], lots: [] });
+export const emptyChanges = (): Changes => ({ products: [], barcodes: [], removed: [], entries: [], batches: [], lots: [], redeems: [] });
 
 /** 上海时区「含今天在内的最近 days 天」的起点 */
 export function ledgerWindowStart(now: Date, days: number): Date {
@@ -156,6 +158,18 @@ export async function pullChanges(db: Kysely<Database>, input: PullInput): Promi
         entriesQ = entriesQ.where("e.type", "=", "sale").where("e.device_id", "=", input.deviceId);
         batchesQ = batchesQ.where("device_id", "=", input.deviceId);
       }
+      // 换购：时间窗同流水；收银员只有本机的（含本机换购被别的手机撤销产生的冲销行不给：冲销行的 device_id 是撤销的那台，
+      // 原行的 voided_at 和新 rev 收银员照样收到）
+      let redeemsQ = trx
+        .selectFrom("redeems as r")
+        .leftJoin("devices as d", (j) => j.onRef("d.store_id", "=", "r.store_id").onRef("d.id", "=", "r.device_id"))
+        .selectAll("r")
+        .select("d.label as device_label")
+        .where("r.store_id", "=", storeId)
+        .where("r.rev", ">", String(l))
+        .where("r.occurred_at", ">=", since);
+      if (scope === "cashier_projection") redeemsQ = redeemsQ.where("r.device_id", "=", input.deviceId);
+      const redeems = await redeemsQ.orderBy("r.rev").limit(limit).execute();
       const entries = await entriesQ.orderBy("e.rev").limit(limit).execute();
       const batches = await batchesQ.orderBy("rev").limit(limit).execute();
       // 收银员不查保质期批次
@@ -175,6 +189,7 @@ export async function pullChanges(db: Kysely<Database>, input: PullInput): Promi
           entries.map((r) => ({ key: "entries" as const, rev: int(r.rev), row: entryOut(r, scope) })),
           batches.map((r) => ({ key: "batches" as const, rev: int(r.rev), row: batchOut(r) })),
           lots.map((r) => ({ key: "lots" as const, rev: int(r.rev), row: lotOut(r) })),
+          redeems.map((r) => ({ key: "redeems" as const, rev: int(r.rev), row: redeemOut(r) })),
         ],
         pageSize,
         l,
