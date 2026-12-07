@@ -119,6 +119,7 @@ final class RedeemUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons["记上"].tap()
         XCTAssertTrue(recent(app).waitForExistence(timeout: 5))
+        XCTAssertFalse(el(app, "page.redeem").exists, "记上以后面板收起")
         XCTAssertTrue(recent(app).label.contains("换购") && recent(app).label.contains("150.00"), recent(app).label)
     }
 

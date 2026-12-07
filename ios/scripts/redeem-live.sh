@@ -8,7 +8,7 @@
 # 卸掉模拟器上的 App 从干净安装开始 → 跑这条用例 → psql 读这家店的 redeems / ops 并核对行数 → 最后停服务端、删库（REVIEW.md 12.6）。
 # 用例 4 分两段：4a 用改过 UITargetAppPath 的 xctestrun（xcodebuild 装的是旧包）跑 test4aOldAppV5Prepare，
 #   4b 用原样的 xctestrun 跑 test4bUpgradeToV6Repull（xcodebuild 把本分支的包覆盖装上，中间不卸载，数据留着）。
-# 口令随机生成，只在环境变量里，不写文件、不打印。可调：PGPORT、PORT、PGDATA（临时库目录）、DD、OUT（xcresult 放哪）。
+# 口令随机生成，只在环境变量里，不写文件、不打印。可调：PGPORT、PORT、DD、OUT（xcresult 放哪）。
 set -euo pipefail
 export LC_ALL=en_US.UTF-8   # 不设的话 Postgres 启动时报「postmaster became multithreaded during startup」
 udid="$1"; cases="${2:-1,2,3,4,5,6}"
@@ -18,7 +18,8 @@ PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@16/bin}"
 here="$(cd "$(dirname "$0")" && pwd)"
 server="${here}/../../server"
 work=$(mktemp -d /tmp/yh-redeem-live.XXXXXX)
-pgdata="${PGDATA:-${work}/pg}"; unset PGDATA
+# 临时库一律建在本次 mktemp 出来的目录里，不认外面的 PGDATA：清理时会整个删掉，认了就可能删到别人的库（#100 Codex 必须修 1）
+pgdata="${work}/pg"; unset PGDATA
 pgport="${PGPORT:-55610}"; port="${PORT:-8810}"; unset PGPORT
 pgpw=$(openssl rand -hex 16); pw=$(openssl rand -hex 12)
 export PGPASSWORD="${pgpw}"
@@ -30,7 +31,7 @@ cleanup() {
   set +e
   [[ -n "${spid:-}" ]] && kill "${spid}" 2>/dev/null
   "${PGBIN}/pg_ctl" -D "${pgdata}" -m fast stop >/dev/null 2>&1
-  rm -rf "${work}" "${pgdata}" "${oldrun:-}"
+  rm -rf "${work}" "${oldrun:-}"
   log "清理：服务端已停、临时库已删（${pgdata}）"
 }
 trap cleanup EXIT

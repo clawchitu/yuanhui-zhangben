@@ -22,6 +22,10 @@ final class RedeemModel {
     private(set) var error: String?
     /// 满 ¥100：等人点「记上」/「再改改」
     var confirming = false
+    /// 这块面板已经记上一笔了：之后再点「记一笔」「记上」都不再记（老人连点两下、抽屉收起动画里又点到，只能有一笔）
+    private(set) var saved = false
+    /// 当前的数是快捷键填的：接着按数字是换成那个数，不是接在后面（「8 元」再按 5 是 ¥5，不是 ¥85）
+    private var fromQuick = false
 
     init(db: LocalDB, clock: @escaping () -> Date) {
         self.db = db
@@ -30,7 +34,7 @@ final class RedeemModel {
 
     var fen: Int64? { Self.parseFen(text) }
     /// 空和 0 元不能记
-    var canSubmit: Bool { (fen ?? 0) > 0 }
+    var canSubmit: Bool { !saved && (fen ?? 0) > 0 }
     var amountText: String { "¥" + Money.yuanString(Int(fen ?? 0)) }
     var submitTitle: String { canSubmit ? "记一笔 \(amountText)" : "记一笔" }
     var confirmTitle: String { "换购 \(amountText)，确定吗？" }
@@ -40,11 +44,14 @@ final class RedeemModel {
     /// 快捷键：换成这个数（不累加）
     func quick(_ yuan: Int) {
         text = String(yuan)
+        fromQuick = true
         error = nil
     }
 
     func key(_ k: Keypad.Key) {
         error = nil
+        let replace = fromQuick
+        fromQuick = false
         switch k {
         case .delete:
             if !text.isEmpty { text.removeLast() }
@@ -52,6 +59,7 @@ final class RedeemModel {
             if text.contains(".") { return }
             text = text.isEmpty ? "0." : text + "."
         case .digit(let d):
+            if replace { text = "" }
             let parts = text.split(separator: ".", omittingEmptySubsequences: false)
             if parts.count == 2 {
                 if parts[1].count >= 2 { return }
@@ -66,7 +74,7 @@ final class RedeemModel {
 
     /// 「记一笔」。满 ¥100 先问（返回 nil，等 `confirm`）；记上了返回这一笔
     func submit() -> RedeemRecord? {
-        guard let f = fen, f > 0 else { return nil }
+        guard !saved, let f = fen, f > 0 else { return nil }
         if f >= Self.confirmFromFen {
             confirming = true
             return nil
@@ -77,7 +85,7 @@ final class RedeemModel {
     /// 「记上」
     func confirm() -> RedeemRecord? {
         confirming = false
-        guard let f = fen, f > 0 else { return nil }
+        guard !saved, let f = fen, f > 0 else { return nil }
         return save(f)
     }
 
@@ -86,6 +94,7 @@ final class RedeemModel {
         do {
             let r = try db.recordRedeem(amountFen: Fen(f), at: clock())
             error = nil
+            saved = true
             return r
         } catch {
             self.error = Self.failureText(error)

@@ -81,6 +81,42 @@ final class RedeemTests: XCTestCase {
         XCTAssertEqual(try db.pendingOps().count, 2, "两笔都进了待传队列（断网照常）")
     }
 
+    /// 连点两下「记一笔」/「记上」：一块面板只记一笔（#100 Opus 建议 1）
+    func testSubmitTwiceRecordsOnce() throws {
+        let db = try db(.family, args: ["-uiRecords", "none"])
+        let m = RedeemModel(db: db, clock: { Self.now })
+        m.quick(8)
+        XCTAssertNotNil(m.submit())
+        XCTAssertNil(m.submit(), "第二下不再记")
+        XCTAssertFalse(m.canSubmit)
+        let m2 = RedeemModel(db: db, clock: { Self.now })
+        type(m2, "150")
+        XCTAssertNil(m2.submit())
+        XCTAssertNotNil(m2.confirm())
+        XCTAssertNil(m2.confirm(), "「记上」第二下不再记")
+        XCTAssertNil(m2.submit())
+        XCTAssertEqual(try db.redeems(on: LocalDB.shanghaiDay(Self.now)).map(\.amountFen).sorted(), [800, 15_000])
+        XCTAssertEqual(try db.pendingOps().count, 2)
+    }
+
+    /// 快捷键填的数，接着按数字是换掉不是接上（「8 元」再按 5 是 ¥5.00，不是 ¥85.00，#100 Opus 建议 3）；
+    /// 按小数点、删除是在这个数上改；自己打的数照常往后接
+    func testDigitAfterQuickKeyReplaces() throws {
+        let m = RedeemModel(db: try db(.family, args: ["-uiRecords", "none"]), clock: { Self.now })
+        m.quick(8); type(m, "5")
+        XCTAssertEqual(m.fen, 500)
+        type(m, "2")
+        XCTAssertEqual(m.fen, 5200, "自己打的接着往后")
+        m.quick(15); type(m, ".5")
+        XCTAssertEqual(m.fen, 1550, "小数点接在快捷键的数后面")
+        m.quick(15); type(m, "<")
+        XCTAssertEqual(m.fen, 100, "删除是删掉最后一位")
+        type(m, "2")
+        XCTAssertEqual(m.fen, 1200)
+        m.quick(8); m.quick(15)
+        XCTAssertEqual(m.fen, 1500)
+    }
+
     /// 本地库写不进去：一句话提示，不闪退，数还在
     func testSaveFailureShowsMessage() throws {
         let db = try LocalDB.inMemory()   // 没有会话，记不了
