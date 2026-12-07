@@ -159,10 +159,8 @@ struct ReviewProductView: View {
                       focused: focus == .cost, id: "review.cost")
                 .focused($focus, equals: .cost)
         }
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 14) { price; cost }
-            VStack(alignment: .leading, spacing: 12) { price; cost }
-        }
+        // 一律上下排（t-21，和改商品页一样）：按宽度挑的话，打字打到两位数整行会跳
+        VStack(alignment: .leading, spacing: 12) { price; cost }
     }
 
     private var barcodeRow: some View {

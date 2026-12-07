@@ -510,10 +510,9 @@ struct EditProductView: View {
                     .accessibilityIdentifier("edit.averageCost")
             }
         }
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 14) { price; cost }
-            VStack(alignment: .leading, spacing: 12) { price; cost }
-        }
+        // 一律上下排（t-21）：原来按宽度挑横排 / 竖排，输入框的宽度跟着金额位数变，
+        // 同一页上 ¥5.00 并排、¥11.00 换行，两个商品看着不一样
+        VStack(alignment: .leading, spacing: 12) { price; cost }
     }
 
     private func stepperRow(_ title: String, value: Binding<Int>, range: ClosedRange<Int>, id: String) -> some View {
