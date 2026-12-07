@@ -105,6 +105,7 @@ final class S24UITests: XCTestCase {
         XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
         XCTAssertFalse(el(app, "reports.discount").exists, "本月没有优惠：不显示优惠卡")
         XCTAssertFalse(el(app, "reports.redeem").exists, "本月没有换购：不显示换购那一行")
+        XCTAssertFalse(el(app, "reports.redeemNote").exists)
         XCTAssertTrue(el(app, "reports.expireLoss").exists, "过期损耗照样显示")
     }
 
@@ -124,11 +125,45 @@ final class S24UITests: XCTestCase {
         el(app, "reports.tab.month").tap()
         XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
         assertFigure(app, "reports.sold", label: "¥23,474.00", raw: 2_347_400)
+        assertFigure(app, "reports.profit", label: "¥5,487", raw: 548_700)
         assertFigure(app, "reports.redeem", label: "¥315", raw: 31_500)
         assertFigure(app, "reports.discount", label: "¥46", raw: 4_600)
         assertFigure(app, "reports.expireLoss", label: "¥58", raw: 5_800)
         XCTAssertEqual(el(app, "reports.redeemNote").label, "换购的钱已经算在「卖了」和「赚了」里")
         shot(app, "10-redeem")
+    }
+
+    /// H10：服务端明写 redeem_fen 为 0：和没有这个键一样，不显示那一行和说明（今天、本月）
+    func testRedeemZeroHidesTheRow() {
+        stub.redeemFen = (0, 0)
+        let app = launch()
+        XCTAssertTrue(el(app, "reports.sold").waitForExistence(timeout: 10))
+        XCTAssertTrue(el(app, "reports.formula").exists)
+        XCTAssertFalse(el(app, "reports.redeem").exists)
+        XCTAssertFalse(el(app, "reports.redeemNote").exists)
+        el(app, "reports.tab.month").tap()
+        XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
+        XCTAssertTrue(el(app, "reports.expireLoss").exists)
+        XCTAssertFalse(el(app, "reports.redeem").exists)
+        XCTAssertFalse(el(app, "reports.redeemNote").exists)
+    }
+
+    /// H10：那天 / 那个月只有撤销换购的冲销行，redeem_fen 是负数：照样列出来，逐分显示（带负号，同别的负数）；
+    /// 「卖了」「赚了」还是接口给的数
+    func testRedeemNegativeShowsAsIs() {
+        stub.redeemFen = (-800, -1250)
+        let app = launch()
+        XCTAssertTrue(el(app, "page.reports").waitForExistence(timeout: 10))
+        assertFigure(app, "reports.sold", label: "¥1,286.50", raw: 128_650)
+        assertFigure(app, "reports.profit", label: "¥312.40", raw: 31_240)
+        assertFigure(app, "reports.redeem", label: "¥-8", raw: -800)
+        XCTAssertTrue(el(app, "reports.redeemNote").exists)
+        for _ in 0..<6 { app.swipeDown() }
+        el(app, "reports.tab.month").tap()
+        XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
+        assertFigure(app, "reports.sold", label: "¥23,474.00", raw: 2_347_400)
+        assertFigure(app, "reports.profit", label: "¥5,487", raw: 548_700)
+        assertFigure(app, "reports.redeem", label: "¥-12.50", raw: -1250)
     }
 
     /// H10：最大辅助字号、金额很长时，「换购」那一行整个在屏幕里（今天、本月）
@@ -379,6 +414,11 @@ final class ReportStub: @unchecked Sendable {
     var big: Bool { get { lock.withLock { flags.big } } set { lock.withLock { flags.big = newValue } } }
     /// 有换购（H10）：日报、月报带 redeem_fen；不开时两份报表都没有这个键（旧服务端的形状）
     var redeem: Bool { get { lock.withLock { flags.redeem } } set { lock.withLock { flags.redeem = newValue } } }
+    /// 指定 redeem_fen（日报、月报）：0（服务端明写 0）、负数（那天 / 那个月只有撤销换购的冲销行）
+    var redeemFen: (day: Int, month: Int)? {
+        get { lock.withLock { redeemOverride } } set { lock.withLock { redeemOverride = newValue } }
+    }
+    private var redeemOverride: (day: Int, month: Int)?
     /// 当作断网：收到请求不回、直接断开（App 那边是没连上）
     var down: Bool { get { lock.withLock { flags.down } } set { lock.withLock { flags.down = newValue } } }
     func requests(path: String) -> [Request] { lock.withLock { log.filter { $0.path == path } } }
@@ -433,7 +473,8 @@ final class ReportStub: @unchecked Sendable {
         let low = flags.outOfStock ? (0, -1) : (2, 3)
         let cm = flags.costMissing ? (2, 1) : (0, 0)
         let (sold, profit) = flags.big ? (12_345_678, 2_345_678) : (128_650, 31_240)
-        let redeem = flags.redeem ? #""redeem_fen":\#(flags.big ? 999_999 : 2400),"# : ""
+        let redeem = redeemOverride.map { #""redeem_fen":\#($0.day),"# }
+            ?? (flags.redeem ? #""redeem_fen":\#(flags.big ? 999_999 : 2400),"# : "")
         return """
         {"date":"\(date)","sold_fen":\(sold),"profit_fen":\(profit),"discount_fen":\(discount),\(redeem)"count":87,"cost_missing_count":\(cm.0),"loss_cost_missing_count":\(cm.1),
          "top_sellers":[{"product_id":"\(Self.pid(0x206))","name":"农夫山泉 550ml","qty":48,"amount_fen":9600},
@@ -450,7 +491,8 @@ final class ReportStub: @unchecked Sendable {
     private func month() -> String {
         let discount = flags.noDiscount ? 0 : flags.big ? 12_345_678 : 4600
         let expire = flags.big ? 3_456_789 : 5800
-        let redeem = flags.redeem ? #""redeem_fen":\#(flags.big ? 9_876_543 : 31_500),"# : ""
+        let redeem = redeemOverride.map { #""redeem_fen":\#($0.month),"# }
+            ?? (flags.redeem ? #""redeem_fen":\#(flags.big ? 9_876_543 : 31_500),"# : "")
         let cm = flags.costMissing ? (3, 4, 5) : (0, 0, 0)
         let daily = Self.daily.enumerated().map { i, f in
             #"{"date":"2026-11-\#(String(format: "%02d", i + 1))","sold_fen":\#(f),"profit_fen":\#(f / 4)}"#
