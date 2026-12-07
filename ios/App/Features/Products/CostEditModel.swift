@@ -18,7 +18,7 @@ final class CostEditModel {
     let product: Product
     let backend: ReviewBackend?
     private(set) var target: RepriceTarget
-    var cost = YuanInput() { didSet { error = nil; zeroAsk = false } }
+    var cost = YuanInput() { didSet { error = nil; zeroAsk = false; zeroConfirmed = false } }
     private(set) var phase: Phase = .editing
     private(set) var error: String?
     /// 新进价填了 0：再问一句
@@ -118,6 +118,7 @@ final class CostEditModel {
         phase = .submitting
         let db = db, expected = target, at = now(), pid = product.id
         var resume = false
+        var sent = false
         do {
             // 先把本机的账传完、拉到底；之后本机的基线就是服务器现在的
             try await backend.drain()
@@ -138,6 +139,7 @@ final class CostEditModel {
             }
             resume = false
             unsure = (op, ask.fen)
+            sent = true
             let outcome = try await backend.submit(op)
             unsure = nil
             switch outcome {
@@ -167,7 +169,8 @@ final class CostEditModel {
         } catch let e as ShopCoreError {
             unsure = nil; phase = .editing; error = EditProductModel.describe(e)
         } catch {
-            phase = .editing; self.error = "没连上，不知道改没改上。连上网再点一次"
+            // 还没交出去（传本机的账那一步就断了）：什么都没改；交出去了没等到回话：不知道，同一个价再点是原样重交
+            phase = .editing; self.error = sent ? "没连上，不知道改没改上。连上网再点一次" : "没连上，还没改。连上网再点一次"
         }
         if resume { await backend.finish() }
     }
@@ -212,10 +215,12 @@ final class CostEditModel {
 
 #if DEBUG
 extension ReviewBackend {
-    /// UI 测试的假通道（`-uiRepriceOutcome applied|stale|notLatest`）：不连服务器。`applied` 像服务器的拉取那样带回按新价的新行和商品
+    /// `lost`：第一次服务器其实收了、应答丢了（抛网络错）；再交时**同一个 op id** 才回成功（幂等重放），换了 id 就拒 `not_latest`
+    /// （真服务器上原行已被取代，新 op 会被这样拒）——证明「不知道成没成」之后是原样重交。
+    /// UI 测试的假通道（`-uiRepriceOutcome applied|stale|notLatest|lost`）：不连服务器。`applied` 像服务器的拉取那样带回按新价的新行和商品
     /// （假服务器按「只进过这一次、一个没卖」算：平均进价 = 新单价 ÷ 每件个数）；`stale` 第一次回账面变了、再点成功
     static func repriceFixture(outcome: String, db: LocalDB) -> ReviewBackend {
-        final class Count: @unchecked Sendable { var n = 0 }
+        final class Count: @unchecked Sendable { var n = 0; var first: UUID? }
         let count = Count()
         return ReviewBackend(
             drain: {},
@@ -224,6 +229,14 @@ extension ReviewBackend {
                 guard let p = op.payload as? RepricePayload else { return .rejected(code: "invalid") }
                 if outcome == "notLatest" { return .rejected(code: "invalid", reason: "not_latest") }
                 if outcome == "stale", count.n == 1 { return .stale(stockQty: 0, stockVer: p.baseVer) }
+                if outcome == "lost" {
+                    if count.n == 1 {
+                        count.first = op.id
+                        try await Task.detached { try Self.markRepriced(db, p, seq: 9_000_001) }.value
+                        throw URLError(.networkConnectionLost)
+                    }
+                    return op.id == count.first ? .applied : .rejected(code: "invalid", reason: "not_latest")
+                }
                 try await Task.detached { try Self.markRepriced(db, p, seq: 9_000_000 + count.n) }.value
                 return .applied
             })

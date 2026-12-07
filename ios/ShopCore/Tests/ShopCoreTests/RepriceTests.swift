@@ -139,6 +139,18 @@ final class RepriceTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try db.repriceTarget(cola, now: now)?.blocked, .lateCompensated)
     }
 
+    /// 同一个 op 里带 `late_before_count` 的只有**冲销行**（进货后来被撤销重记等）：不算「被迟到补偿过」，照样能改（和服务器 `wasLateCompensated` 一致）
+    func testLateFlagOnReversalRowDoesNotBlock() throws {
+        let db = try makeDB()
+        let op = UUID(), target = uuid(0xB7)
+        try pull(db, [entry(target, cola, at: "2026-11-25T10:00:00.000+08:00", seq: 14, op: op),
+                      entry(UUID(), cola, at: "2026-11-25T10:00:00.000+08:00", seq: 15, flags: ["late_before_count": true],
+                            reverses: uuid(0xB8), op: op)])
+        let t = try XCTUnwrap(try db.repriceTarget(cola, now: now))
+        XCTAssertEqual(t.entryId, target)
+        XCTAssertNil(t.blocked)
+    }
+
     // MARK: - 落库
 
     func testRepriceFlagsAreStored() throws {

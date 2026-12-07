@@ -29,7 +29,7 @@ import ShopCore
 ///   -uiReviewOutcome applied|stale               S25：22b 交补全的假通道（不连服务器）；22「补进价」同一个通道
 ///   -uiCostFillGoods                             H05：多登记一样没进价、账上 7 瓶的雪碧（22「补进价」）
 ///   -uiRepriceGoods                              H11：青岛啤酒昨天进了 2 箱、每箱 ¥100.80（22「进价记错了？点这里改」）
-///   -uiRepriceOutcome applied|stale|notLatest    H11：改进价交账的假通道（不连服务器，见 `ReviewBackend.repriceFixture`）
+///   -uiRepriceOutcome applied|stale|notLatest|lost    H11：改进价交账的假通道（不连服务器，见 `ReviewBackend.repriceFixture`）
 ///   -uiProductsFilter <标签> / -uiProductsQuery <字>  S25：11 进来先选好的标签、搜索框里的字
 ///   -uiMoreGoods                                 S17：多登记同前缀的面、几样牛奶、一个零价购物袋（见 `installSellExtras`）
 ///   -uiFixture scanner | scanner-login           扫码测试页（27a / 27b 的样子，S14）

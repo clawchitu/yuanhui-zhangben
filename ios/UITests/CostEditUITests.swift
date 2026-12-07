@@ -123,6 +123,27 @@ final class CostEditUITests: XCTestCase {
         XCTAssertTrue(el(app, "costEdit.done").waitForExistence(timeout: 10))
     }
 
+    /// 交上去了但应答丢了：说「不知道改没改上」，同一个价再点一次是原样重交同一笔（假通道只认同一个 op id），显示改好了、只改了一次
+    func testLostReplyResubmitsTheSameOp() {
+        let app = launch(["-uiRepriceOutcome", "lost"])
+        openEntry(app).tap()
+        XCTAssertTrue(el(app, "page.costEdit").waitForExistence(timeout: 5))
+        fill(app, "120")
+        let save = el(app, "costEdit.save")
+        save.tap()
+        el(app, "costEdit.confirm.ok").tap()
+        let err = el(app, "costEdit.error")
+        XCTAssertTrue(err.waitForExistence(timeout: 10))
+        XCTAssertEqual(err.label, "没连上，不知道改没改上。连上网再点一次")
+        XCTAssertFalse(el(app, "costEdit.done").exists)
+        save.tap()
+        XCTAssertTrue(el(app, "costEdit.confirm.ok").waitForExistence(timeout: 5))
+        el(app, "costEdit.confirm.ok").tap()
+        let done = el(app, "costEdit.done")
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "换了 op 会被假通道拒 not_latest，走不到这里")
+        XCTAssertTrue(done.label.contains("平均进价现在是 ¥5.00"), done.label)
+    }
+
     func testRejectedNotLatestSaysWhy() {
         let app = launch(["-uiRepriceOutcome", "notLatest"])
         openEntry(app).tap()
@@ -168,6 +189,16 @@ final class CostEditUITests: XCTestCase {
         XCTAssertTrue(app.alerts["进价是 0 元，确定吗？"].waitForExistence(timeout: 5))
         app.alerts.buttons["再改改"].tap()
         XCTAssertFalse(el(app, "costEdit.confirm.ok").exists)
+        // 确认过 0 元、最后没改；改成别的数再改回 0：还要再问一次
+        save.tap()
+        app.alerts.buttons["确定，是 0 元"].tap()
+        XCTAssertTrue(el(app, "costEdit.confirm.cancel").waitForExistence(timeout: 5))
+        el(app, "costEdit.confirm.cancel").tap()
+        fill(app, "5")
+        fill(app, "0")
+        save.tap()
+        XCTAssertTrue(app.alerts["进价是 0 元，确定吗？"].waitForExistence(timeout: 5), "改过数以后 0 元要重新问")
+        app.alerts.buttons["再改改"].tap()
         // 1008 是原来的 10 倍：确认框多一句
         fill(app, "1008")
         save.tap()
