@@ -40,9 +40,9 @@ function toAction(a: Any, stepRows: number[][]): Action {
 }
 
 describe("cost.json", () => {
-  it("43 组，必过向量 10 组都在；有 u ≠ c 的盘盈（cost-27，§14 S05-8）；改进价 16 组（cost-28–43，§14 H11）", () => {
-    expect(cases.length).toBe(43);
-    expect(cases.filter((c) => c.steps.some((s: Any) => s.action.type === "reprice")).map((c) => c.id)).toEqual(Array.from({ length: 16 }, (_, i) => `cost-${28 + i}`));
+  it("45 组，必过向量 10 组都在；有 u ≠ c 的盘盈（cost-27，§14 S05-8）；改进价 18 组（cost-28–45，§14 H11）", () => {
+    expect(cases.length).toBe(45);
+    expect(cases.filter((c) => c.steps.some((s: Any) => s.action.type === "reprice")).map((c) => c.id)).toEqual(Array.from({ length: 18 }, (_, i) => `cost-${28 + i}`));
     const uc = cases.find((c) => c.id === "cost-27")!;
     expect([uc.initial.u !== uc.initial.c, uc.steps[0].action.type, uc.steps[0].expect.entries[0].value_delta_fen]).toEqual([true, "count", 2 * 4047]);
     expect(cases.filter((c) => c.must_pass).map((c) => c.id)).toEqual(["cost-01", "cost-02", "cost-03", "cost-04", "cost-05", "cost-06", "cost-19", "cost-21", "cost-28", "cost-31"]);
@@ -152,6 +152,7 @@ const actionArb: fc.Arbitrary<Action> = fc.oneof(
 );
 
 let repriceApplied = 0;
+let repriceCapped = 0;
 /** 随机序列：撤销的目标在已有的行里取模；CostError（进货 0 个、撤销自动行）要求什么都不改 */
 function run(initial: CostState, actions: Action[]) {
   const l = new MemLedger(initial);
@@ -160,8 +161,20 @@ function run(initial: CostState, actions: Action[]) {
     const anyRow = (t: number) => (l.rows.length ? t % l.rows.length : 0);
     const a = a0.type === "void" ? { ...a0, target: anyRow(a0.target) } : a0.type === "reprice" ? { ...a0, target: a0.target % 5 === 0 ? anyRow(a0.target) : (l.repriceTarget() ?? 0) } : a0;
     const before = { state: l.state, n: l.rows.length };
+    const tr = a.type === "reprice" ? l.rows[a.target] : undefined;
+    const fixedBefore = tr && tr.unit_cost_fen !== null && (tr.type === "stock_in" || tr.type === "opening") && tr.reverses === null && !tr.voided ? l.repriceFacts(tr, a.type === "reprice" ? a.unit_cost_fen : 0n).fixedQty : 0n;
     try {
-      l.apply(a);
+      const rows = l.apply(a);
+      // 封顶（§5.2）：库存为正时，改一次价动的钱（货值变动 + 补记）不超过这批货的差价 |ΔT|，当场补记过的那 F 个另算
+      if (a.type === "reprice" && before.state.q > 0n) {
+        const abs = (x: bigint) => (x < 0n ? -x : x);
+        const [main, rev] = [l.rows[rows[0]!]!, l.rows[rows[1]!]!];
+        const dT = main.value_delta_fen + rev.value_delta_fen;
+        const fix = rows.map((r) => l.rows[r]!).find((r) => r.type === "cost_fix");
+        const dB = abs(l.state.c! - before.state.c!);
+        expect(abs(l.state.v - before.state.v) + abs(fix?.cogs_fen ?? 0n) <= abs(dT) + fixedBefore * dB + 2n, `改进价动的钱超过这批货的差价：ΔT=${dT}`).toBe(true);
+        if (before.state.q + l.repriceFacts(main, a.unit_cost_fen).soldAfter > (main.type === "stock_in" ? l.repriceFacts(main, a.unit_cost_fen).poolQty : main.units!)) repriceCapped += 1;
+      }
     } catch (e) {
       if (!(e instanceof CostError)) throw e;
       expect(l.state).toEqual(before.state);
@@ -219,6 +232,7 @@ describe("改进价的性质（§5.2「改进价」，§14 H11）", () => {
   it("随机序列里改进价真的发生过（生成器没有退化）", () => {
     fc.assert(fc.property(initialArb, fc.array(actionArb, { minLength: 1, maxLength: 60 }), (init, actions) => void run(init, actions)), { numRuns: 300 });
     expect(repriceApplied).toBeGreaterThan(200);
+    expect(repriceCapped, "随机序列里要出过封顶生效的改价").toBeGreaterThan(20);
   });
 
   it("改成和原来一样的价：拒绝，什么都不改；不是最近一次的：拒绝", () => {

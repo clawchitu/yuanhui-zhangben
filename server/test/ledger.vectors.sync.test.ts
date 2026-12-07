@@ -45,7 +45,7 @@ const setState = (storeId: string, pid: string, s: { q: number | bigint; v: numb
     .execute();
 
 describe("cost.json 经 /v1/sync 写库（①）", () => {
-  it("只含进货 / 卖出 / 期初 / 撤销 / 盘点 / 改进价的向量不少于 37 组，含 u ≠ c 的盘盈 cost-27 和改进价的全部 16 组（cost-28–43）", () => {
+  it("只含进货 / 卖出 / 期初 / 撤销 / 盘点 / 改进价的向量不少于 37 组，含 u ≠ c 的盘盈 cost-27 和改进价的全部 18 组（cost-28–45）", () => {
     expect(syncable.length).toBeGreaterThanOrEqual(37);
     expect(syncable.map((c) => c.id)).toContain("cost-27");
     for (let i = 28; i <= 43; i++) expect(syncable.map((c) => c.id)).toContain(`cost-${i}`);

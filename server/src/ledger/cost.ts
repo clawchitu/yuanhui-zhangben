@@ -279,8 +279,10 @@ export interface RepriceFacts {
 /**
  * 改进价（§5.2「改进价」，§14 H11）：把目标行（最近一次带进价的进货 / 期初）的单价改成 f.unitCostFen。
  * 每个货摊到的差价 δ = num / den（进货：ΔT / Q0；期初：b_new − b_old），只在乘完之后 roundDiv 一次：
- * - 货值：q > 0 → max(0, v + roundDiv(num × q, den))；q ≤ 0 → q × b_new（I3）。c = b_new，q、k 不变。
- * - 补记 P = roundDiv(num × S, den) + F × (b_new − b_old)，记在一条 cost_fix 的 cogs_fen 上（amount、value_delta 为 0）。
+ * 封顶：Q = 进货的 Q0 / 期初数到的数 N。q + S > Q 时（库存里混进了别的货）q、S 按比例缩到合计 Q：
+ * q' = Q × q / (q + S)，S' = Q × S / (q + S)（q ≤ 0 时 S' = Q − q）；否则 q' = q，S' = S。
+ * - 货值：q > 0 → max(0, v + roundDiv(num × q', den))；q ≤ 0 → q × b_new（I3）。c = b_new，q、k 不变。
+ * - 补记 P = roundDiv(num × S', den) + F × (b_new − b_old)，记在一条 cost_fix 的 cogs_fen 上（amount、value_delta 为 0）。
  * 流水：新行（类型、数量同目标行，金额按新价）→ 目标行的冲销行 → cost_adjust（对到目标货值，为 0 不记）→ 补记（为 0 不记）。
  * 目标行是不是「最近一次」、35 天、迟到补偿等由调用方判；这里只拒算法本身不成立的输入（类型不对、没带单价、和原价相同、负数）。
  */
@@ -316,10 +318,17 @@ function repriceRaw<R>(s: CostState, target: Draft & { ref: R }, f: RepriceFacts
   nonNegative(f.fixedQty, "当场补记的数量");
   const rev = reversalOf(target);
   const entries: Array<Draft | ReversalDraft<R> | RepriceFixDraft> = [line, rev];
-  const shifted = s.v + roundDiv(num * s.q, den);
+  // 封顶（§5.2）：差价最多摊给这批的价当时摊到的那么多个货 Q（进货 Q0；期初是数到的数 N）。
+  // 现有库存 q 加上之后卖掉的 S 超过 Q，说明混进了别的货（撤销了更早的卖出、盘盈）：q、S 按比例缩到合计 Q，
+  // 这次改价动的钱（货值变动 + 补记）不超过 |ΔT|。库存 ≤ 0 时货值另有归位规则，S 最多算 Q − q（超卖的也是按这批的价卖的）
+  const cap = target.type === "stock_in" ? f.poolQty : f.units;
+  const over = s.q + f.soldAfter > cap;
+  const scaled = (x: bigint) => (over && s.q > 0n ? roundDiv(num * cap * x, den * (s.q + f.soldAfter)) : roundDiv(num * x, den));
+  const soldShare = over && s.q <= 0n ? cap - s.q : f.soldAfter;
+  const shifted = s.v + scaled(s.q);
   const goal = s.q > 0n ? (shifted > 0n ? shifted : 0n) : s.q * bNew;
   const st = adjust(entries, { ...s, v: s.v + line.value_delta_fen + rev.value_delta_fen, c: bNew }, goal);
-  const p = roundDiv(num * f.soldAfter, den) + f.fixedQty * (bNew - bOld);
+  const p = scaled(soldShare) + f.fixedQty * (bNew - bOld);
   if (p !== 0n) entries.push({ ...zero("cost_fix"), type: "cost_fix", cogs_fen: p, repriceFix: true });
   return { state: st, entries };
 }
