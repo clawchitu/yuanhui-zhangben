@@ -99,10 +99,52 @@ final class S24UITests: XCTestCase {
         XCTAssertTrue(el(app, "reports.sold").waitForExistence(timeout: 10))
         XCTAssertTrue(el(app, "reports.records").exists)
         XCTAssertFalse(el(app, "reports.discount").exists, "今天没有优惠：不显示优惠卡")
+        XCTAssertFalse(el(app, "reports.redeem").exists, "今天没有换购：不显示换购那一行")
+        XCTAssertFalse(el(app, "reports.redeemNote").exists)
         el(app, "reports.tab.month").tap()
         XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
         XCTAssertFalse(el(app, "reports.discount").exists, "本月没有优惠：不显示优惠卡")
+        XCTAssertFalse(el(app, "reports.redeem").exists, "本月没有换购：不显示换购那一行")
         XCTAssertTrue(el(app, "reports.expireLoss").exists, "过期损耗照样显示")
+    }
+
+    /// H10：有换购时，今天、本月各多一行「换购」，数和接口的 redeem_fen 逐分一致，并说明已经算在卖了和赚了里；
+    /// 「卖了」「赚了」还是接口给的数，手机不再加一遍
+    func testRedeemRowMatchesTheServer() {
+        stub.redeem = true
+        let app = launch()
+        XCTAssertTrue(el(app, "page.reports").waitForExistence(timeout: 10))
+        assertFigure(app, "reports.sold", label: "¥1,286.50", raw: 128_650)
+        assertFigure(app, "reports.profit", label: "¥312.40", raw: 31_240)
+        assertFigure(app, "reports.redeem", label: "¥24", raw: 2400)
+        XCTAssertEqual(el(app, "reports.redeemNote").label, "换购的钱已经算在「卖了」和「赚了」里")
+        XCTAssertTrue(app.staticTexts["换购"].exists)
+        shot(app, "09-redeem")
+        for _ in 0..<6 { app.swipeDown() }
+        el(app, "reports.tab.month").tap()
+        XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
+        assertFigure(app, "reports.sold", label: "¥23,474.00", raw: 2_347_400)
+        assertFigure(app, "reports.redeem", label: "¥315", raw: 31_500)
+        assertFigure(app, "reports.discount", label: "¥46", raw: 4_600)
+        assertFigure(app, "reports.expireLoss", label: "¥58", raw: 5_800)
+        XCTAssertEqual(el(app, "reports.redeemNote").label, "换购的钱已经算在「卖了」和「赚了」里")
+        shot(app, "10-redeem")
+    }
+
+    /// H10：最大辅助字号、金额很长时，「换购」那一行整个在屏幕里（今天、本月）
+    func testRedeemRowFitsAtMaxSize() {
+        stub.big = true
+        stub.redeem = true
+        let app = launch(extra: Self.maxAX)
+        assertFigure(app, "reports.redeem", label: "¥9,999.99", raw: 999_999)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(el(app, "reports.redeem").frame))
+        shot(app, "09-redeem-big-ax")
+        for _ in 0..<6 { app.swipeDown() }
+        el(app, "reports.tab.month").tap()
+        XCTAssertTrue(el(app, "reports.stockValue").waitForExistence(timeout: 10))
+        assertFigure(app, "reports.redeem", label: "¥98,765.43", raw: 9_876_543)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(el(app, "reports.redeem").frame))
+        shot(app, "10-redeem-big-ax")
     }
 
     /// 快没货里库存 ≤ 0 的显示「没货了」
@@ -313,7 +355,7 @@ final class ReportStub: @unchecked Sendable {
     private let queue = DispatchQueue(label: "s24-report-stub")
     private let lock = NSLock()
     private var log: [Request] = []
-    private var flags = (noDiscount: false, outOfStock: false, down: false, costMissing: false, big: false)
+    private var flags = (noDiscount: false, outOfStock: false, down: false, costMissing: false, big: false, redeem: false)
 
     private init() throws { listener = try NWListener(using: .tcp, on: .any) }
 
@@ -335,6 +377,8 @@ final class ReportStub: @unchecked Sendable {
     var costMissing: Bool { get { lock.withLock { flags.costMissing } } set { lock.withLock { flags.costMissing = newValue } } }
     /// 金额很长（十几万、带角分），看窄屏大字时放不放得下
     var big: Bool { get { lock.withLock { flags.big } } set { lock.withLock { flags.big = newValue } } }
+    /// 有换购（H10）：日报、月报带 redeem_fen；不开时两份报表都没有这个键（旧服务端的形状）
+    var redeem: Bool { get { lock.withLock { flags.redeem } } set { lock.withLock { flags.redeem = newValue } } }
     /// 当作断网：收到请求不回、直接断开（App 那边是没连上）
     var down: Bool { get { lock.withLock { flags.down } } set { lock.withLock { flags.down = newValue } } }
     func requests(path: String) -> [Request] { lock.withLock { log.filter { $0.path == path } } }
@@ -389,8 +433,9 @@ final class ReportStub: @unchecked Sendable {
         let low = flags.outOfStock ? (0, -1) : (2, 3)
         let cm = flags.costMissing ? (2, 1) : (0, 0)
         let (sold, profit) = flags.big ? (12_345_678, 2_345_678) : (128_650, 31_240)
+        let redeem = flags.redeem ? #""redeem_fen":\#(flags.big ? 999_999 : 2400),"# : ""
         return """
-        {"date":"\(date)","sold_fen":\(sold),"profit_fen":\(profit),"discount_fen":\(discount),"count":87,"cost_missing_count":\(cm.0),"loss_cost_missing_count":\(cm.1),
+        {"date":"\(date)","sold_fen":\(sold),"profit_fen":\(profit),"discount_fen":\(discount),\(redeem)"count":87,"cost_missing_count":\(cm.0),"loss_cost_missing_count":\(cm.1),
          "top_sellers":[{"product_id":"\(Self.pid(0x206))","name":"农夫山泉 550ml","qty":48,"amount_fen":9600},
                         {"product_id":"\(Self.pid(0x202))","name":"青岛啤酒 500ml","qty":29,"amount_fen":17400},
                         {"product_id":"\(Self.pid(0x203))","name":"康师傅红烧牛肉面","qty":21,"amount_fen":9450}],
@@ -405,12 +450,13 @@ final class ReportStub: @unchecked Sendable {
     private func month() -> String {
         let discount = flags.noDiscount ? 0 : flags.big ? 12_345_678 : 4600
         let expire = flags.big ? 3_456_789 : 5800
+        let redeem = flags.redeem ? #""redeem_fen":\#(flags.big ? 9_876_543 : 31_500),"# : ""
         let cm = flags.costMissing ? (3, 4, 5) : (0, 0, 0)
         let daily = Self.daily.enumerated().map { i, f in
             #"{"date":"2026-11-\#(String(format: "%02d", i + 1))","sold_fen":\#(f),"profit_fen":\#(f / 4)}"#
         }.joined(separator: ",")
         return """
-        {"month":"2026-11","sold_fen":2347400,"profit_fen":548700,"stock_value_end_fen":2326200,"discount_fen":\(discount),
+        {"month":"2026-11","sold_fen":2347400,"profit_fen":548700,"stock_value_end_fen":2326200,"discount_fen":\(discount),\(redeem)
          "expire_loss_fen":\(expire),"cost_missing_count":\(cm.0),"loss_cost_missing_count":\(cm.1),"daily":[\(daily)],
          "reconciliation":{"stock_value_start_fen":2567500,"rows":[
            {"key":"stock_in","amount_fen":1592000,"cost_missing_count":0},{"key":"sale","amount_fen":-1798700,"cost_missing_count":\(cm.2)},
