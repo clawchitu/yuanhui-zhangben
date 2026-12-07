@@ -222,7 +222,7 @@ final class CountModel {
                 switch outcome {
                 case .applied, .held: await saved(it)
                 case .stale(let q, let v): staled(q, v)
-                case .rejected(let code):
+                case .rejected(let code, _):
                     phase = .ready
                     show(Self.rejectMessage(code), error: true)
                 }

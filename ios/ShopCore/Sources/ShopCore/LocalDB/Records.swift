@@ -74,12 +74,29 @@ public struct RecordLine: Hashable, Sendable, Identifiable {
     public let amountFen: Int64
     public let valueDeltaFen: Int64?
     public let voided: Bool
+    /// 这一行是改进价产生的新行（H11）：原单价、新单价、最初进货的时间。卡片上写「改进价 · 每箱 ¥58.00 → ¥85.00」
+    public var reprice: RepriceNote? = nil
 
     /// 「×4」或「5 箱」
     public var quantityText: String {
         let n = packCount ?? abs(qtyDelta)
         if let q = packQty, q > 1, let u = unitName { return "\(n) \(u)" }
         return "×\(n)"
+    }
+}
+
+/// 改进价的新行带的说明（`entry.flags.reprice`，只有家用机有）
+public struct RepriceNote: Hashable, Sendable {
+    public let oldUnitCostFen: Int64
+    public let newUnitCostFen: Int64
+    public let firstOccurredAt: String
+    public var firstDay: String { String(firstOccurredAt.prefix(10)) }
+
+    static func from(flags: String?, unitCostFen: Int64?) -> RepriceNote? {
+        guard let flags, let new = unitCostFen, let d = flags.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let rp = o["reprice"] as? [String: Any],
+              let old = rp["old_unit_cost_fen"] as? Int64, let first = rp["first_occurred_at"] as? String else { return nil }
+        return RepriceNote(oldUnitCostFen: old, newUnitCostFen: new, firstOccurredAt: first)
     }
 }
 
@@ -302,7 +319,8 @@ extension LocalDB {
                 RecordLine(id: try parseUUID(r["id"]), productId: try parseUUID(r["product_id"]), name: r["name_snapshot"],
                            unitName: r["unit_name"], packQty: r["pack_qty"], packCount: r["pack_count"], qtyDelta: r["qty_delta"],
                            listAmountFen: r["list_amount_fen"], amountFen: r["amount_fen"], valueDeltaFen: r["value_delta_fen"],
-                           voided: (r["voided_at"] as String?) != nil)
+                           voided: (r["voided_at"] as String?) != nil,
+                           reprice: RepriceNote.from(flags: r["flags"], unitCostFen: r["unit_cost_fen"]))
             }
             return RecordCard(id: key, opId: try (first["op_id"] as String?).map(parseUUID), type: type,
                               occurredAt: first["occurred_at"], deviceId: device, deviceLabel: label,

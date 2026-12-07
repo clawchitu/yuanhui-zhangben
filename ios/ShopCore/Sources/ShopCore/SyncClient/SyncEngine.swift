@@ -18,6 +18,8 @@ public struct SyncResponse: Decodable, Sendable {
         public let code: String?
         public let remap: [String: String]?
         public let replayed: Bool?
+        /// 只有改进价（`reprice`）被拒 `invalid` 时带：为什么不能改（契约 `OpResult.reason`，§4.3）
+        public let reason: String?
         /// `rejected: stale` 时带回的最新状态（库存类 `{stock_qty, stock_ver}`，§14 S06-2）
         public let current: Current?
     }
@@ -66,6 +68,16 @@ public struct SyncResponse: Decodable, Sendable {
         public let lateFromRevoked: Bool?
         public let clockAdjusted: Bool?
         public let recovered: Bool?
+        /// 改进价的新行（H11）：改的是哪一行、最初那一行、原单价、最初那次的时间
+        public let reprice: Reprice?
+        /// 改进价的补记行（`cost_fix`，不挂卖出）
+        public let repriceFix: Bool?
+        public struct Reprice: Decodable, Sendable {
+            public let of: UUID
+            public let origin: UUID
+            public let oldUnitCostFen: Int64
+            public let firstOccurredAt: String
+        }
     }
     public struct Entry: Decodable, Sendable {
         public let id: UUID
@@ -227,8 +239,8 @@ public enum OnlineOutcome: Equatable, Sendable {
     case applied
     /// 账面数变了（`rejected: stale`），带回服务器现在的库存和版本，让人重新确认（§5.6 第 2 条）
     case stale(stockQty: Int64, stockVer: Int64)
-    /// 别的拒绝（`invalid`、`forbidden`……）
-    case rejected(code: String?)
+    /// 别的拒绝（`invalid`、`forbidden`……）；`reason` 只有改进价被拒 `invalid` 时有
+    case rejected(code: String?, reason: String? = nil)
     /// 审核号的写入暂存，等家用确认（§4.5）
     case held
 }
@@ -509,6 +521,12 @@ extension LocalDB {
             var flags: String? = nil
             if e.flags?.lateBeforeCount == true { flags = #"{"late_before_count":true}"# }
             else if e.flags?.lateFromRevoked == true { flags = #"{"late_from_revoked":true}"# }
+            // 改进价的标记（H11）：家用机才收得到。改进价不参加迟到补偿，和上面两个不会同时出现在一行上；万一同时有，保留上面的
+            if flags == nil, let rp = e.flags?.reprice {
+                let obj: [String: Any] = ["reprice": ["of": rp.of.uuidString, "origin": rp.origin.uuidString, "old_unit_cost_fen": rp.oldUnitCostFen,
+                                                      "first_occurred_at": try normalizeTimestamp(rp.firstOccurredAt)]]
+                flags = String(decoding: try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]), as: UTF8.self)
+            } else if flags == nil, e.flags?.repriceFix == true { flags = #"{"reprice_fix":true}"# }
             let priv = s.holdsPrivateData
             try db.execute(sql: """
                 INSERT INTO entry (id, seq, op_id, batch_id, type, reverses_entry_id, product_id, barcode, name_snapshot, unit_name,
@@ -711,7 +729,7 @@ extension SyncEngine {
         case "held": return .held
         default:
             if res.code == "stale", let q = res.current?.stockQty, let v = res.current?.stockVer { return .stale(stockQty: q, stockVer: v) }
-            return .rejected(code: res.code)
+            return .rejected(code: res.code, reason: res.reason)
         }
     }
 }
