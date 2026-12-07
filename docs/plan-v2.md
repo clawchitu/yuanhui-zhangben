@@ -1454,6 +1454,7 @@ S09 的 PR（#20）提了 16 条，Fable 审核裁定如下（按评论原文；
 | T45 | 11 的「快过期」只按本机已同步的批次算，没叠上本机还没传的「处理 / 过几天再提醒」（20 / 首页黄条已叠）：没网时处理了，11 要联网传完才少一样。可让 `productList` 复用 `expiryBoard` 的 outbox 叠加 | PR #68 Opus 第 4 轮建议 1 | S27 接 11 时 |
 | T46 | S23b `testWrongOldPasswordAndRateLimit`（原密码错 + 限速）在 CI 全量里不稳，11/27 起隔离（`XCTSkipIf`）：本机新模拟器单跑、连跑 S21–S23b 都过；CI 上 5 轮挂在「等不到：键盘收起来」，#78 放宽收键盘后又挂「等不到：限速」。要做：CI 失败时保留 xcresult 截图，查清是键盘 / 密码自动填充条挡住按钮还是 App 的点空白收键盘失效，修好后去掉跳过。期间原密码错、限速只靠 `S23bTests` 单元测试和这条测试的本机运行 | 11/27 主会话（负责人定隔离） | 下一个碰 S23b 的 PR，最迟 S29 |
 | T47 | 联调用例 `S22aLiveUITests` 的 `test4RejectedReplay`、`test6StockInAverage` 过期了：进货页改成「步进器 + 键盘按钮」以后（#46–#82），这两条没先点开键盘就点数字键，停在记进货之前（`S22bLiveUITests.stockInOffline` 已经加了这一步）。H10 服务端 PR 联调时发现，和换购无关；test6 的「进货后平均进价」暂时没有联调覆盖 | H10 PR1 联调记录 | 下次改进货或同步时顺手修 |
+| T48 | op 里带 `urn:uuid:` 前缀的 id（`entry_id`、`batch_id`，别的 uuid 字段大概率同类）过得了 `ops.schema.json`（ajv 的 uuid 格式接受这个前缀），查库时 Postgres 报 22P02，记账类 op 让整个请求 500。只有手写请求才会带，App 不会生成，受影响的只是发请求的那台。H10 的 `redeem_id` 已在应用时先判（拒 `invalid`）；其余入口统一处理（最简单是把契约的 uuid 改成不带前缀的 pattern） | #97 Opus 第 1 轮建议 1，实测 | 下次改 `sync/validate` 或契约时 |
 
 T2 的 PR（#15）定了 4 条，Fable 审核裁定如下：
 
