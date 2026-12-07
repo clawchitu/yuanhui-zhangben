@@ -261,6 +261,18 @@ final class S15UITests: XCTestCase {
                     }
                     XCTAssertFalse(text.contains("…") || text.contains("..."), "\(role) \(mode) \(id) 被截断：\(text)")
                 }
+                // H10：两种首页都有整宽的「换购」，高度固定（≥ 56pt），滚得进屏幕、点得到，字不被截断
+                let redeem = app.buttons["home.redeem"]
+                XCTAssertTrue(redeem.exists, "\(role) \(mode) home.redeem")
+                XCTAssertTrue(Self.scrollFullyIntoView(redeem, in: app), "\(role) \(mode) home.redeem 能整个滚进屏幕")
+                XCTAssertTrue(redeem.isHittable, "\(role) \(mode) home.redeem 点得到")
+                XCTAssertGreaterThanOrEqual(redeem.frame.height, 56, "\(role) \(mode) home.redeem 高度")
+                XCTAssertGreaterThanOrEqual(redeem.frame.minX, window.minX + 19)
+                XCTAssertLessThanOrEqual(redeem.frame.maxX, window.maxX - 19)
+                let redeemText = try Self.recognizedText(redeem)
+                for part in ["换购", "收了换购的钱", "点这里记"] {
+                    XCTAssertTrue(redeemText.contains(part), "\(role) \(mode) home.redeem 画出来的字缺「\(part)」：\(redeemText)")
+                }
                 app.terminate()
             }
         }
@@ -360,8 +372,9 @@ final class Walker {
     /// 允许置灰的入口（页面 · 标识）：卖出页空篮时的「收好钱了，记账」和「抹零 / 改总价」（S16 验收：空篮置灰）
     /// 空篮时记账、改价灰；手输条码页没选中候选时「加进去」灰（§5.5，S17）
     /// 「待传的账」点了「再传一次」后变灰至少 1 秒（PR #45 Fable 裁定 6）
+    /// 换购面板没输金额（或是 0）时「记一笔」灰（H10）
     static let allowedDisabled: Set<String> = ["page.sell · sell.commit", "page.sell · sell.discount", "page.manualCode · manual.pick",
-                                               "page.pending · pending.retry"]
+                                               "page.pending · pending.retry", "page.redeem · redeem.submit"]
 
     let args: [String]
     var app: XCUIApplication

@@ -10,7 +10,7 @@ struct HomeFigures: Equatable, Sendable {
     struct LastRecord: Equatable, Sendable {
         var time: String          // "19:32"
         var kind: String          // "卖出"
-        var itemCount: Int        // 3 样
+        var itemCount: Int?       // 3 样；换购没有件数，为 nil，不显示（H10）
         var amountFen: Int?       // 5300；盘点、期初这类没有金额的为 nil，不显示（PR #34 Fable 可选 4）
     }
 
@@ -55,6 +55,17 @@ extension HomeFigures.LastRecord {
     static func today(_ c: RecordCard?, now: Date) -> Self? {
         guard let c, !c.rejected, c.day == LocalDB.shanghaiDay(now).description else { return nil }
         return Self(c)
+    }
+
+    /// 同上，流水卡和换购混在一起取最近的一项（`LocalDB.lastRecordItem`）。换购是「换购 ¥8.00」，没有「N 样」（H10）
+    static func today(_ item: RecordItem?, now: Date) -> Self? {
+        switch item {
+        case .card(let c): return today(c, now: now)
+        case .redeem(let r):
+            guard !r.rejected, r.day == LocalDB.shanghaiDay(now).description else { return nil }
+            return Self(time: r.time, kind: "换购", itemCount: nil, amountFen: Int(r.amountFen))
+        case nil: return nil
+        }
     }
 }
 
@@ -210,7 +221,7 @@ final class AppModel {
     /// 正常启动时顺带踢一趟同步（写入之后回到首页 / 记的账里撤销之后都会走到这里）
     func refreshRecent() {
         guard liveRecent else { return }
-        figures.lastRecord = HomeFigures.LastRecord.today((try? db.lastRecord()) ?? nil, now: now)
+        figures.lastRecord = HomeFigures.LastRecord.today((try? db.lastRecordItem()) ?? nil, now: now)
         refreshPending()
         refreshExpiring()
         refreshCountSummary()
@@ -274,7 +285,7 @@ final class AppModel {
         sync.onFinish = { [weak self] in
             guard let self else { return }
             self.applySyncStatus()
-            self.figures.lastRecord = HomeFigures.LastRecord.today((try? self.db.lastRecord()) ?? nil, now: self.now)
+            self.figures.lastRecord = HomeFigures.LastRecord.today((try? self.db.lastRecordItem()) ?? nil, now: self.now)
             self.refreshExpiring()
         }
         // 没网了：顶栏正在等的待传马上显示（不等 4 秒）

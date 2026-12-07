@@ -15,12 +15,17 @@ final class RecordsModel {
     var tab: Tab = .today { didSet { if tab != oldValue { openDay = nil; reload() } } }
     /// 07c 里点开的那一天
     var openDay: CalendarDate? { didSet { if openDay != oldValue { reload() } } }
-    private(set) var cards: [RecordCard] = []
+    /// 这一天的列表：流水卡和换购按时间混排，新的在前（H10）
+    private(set) var items: [RecordItem] = []
+    /// 只要流水卡的那几张（不含换购）
+    var cards: [RecordCard] { items.compactMap { if case .card(let c) = $0 { c } else { nil } } }
     private(set) var days: [LedgerDay] = []
     /// 07c 一次显示几天（「再往前 7 天」）
     private(set) var shownDays = 7
     /// 08 正在撤的这张卡
     var undoCard: RecordCard?
+    /// 08 正在撤的这笔换购（单笔样式）
+    var undoRedeem: RedeemRecord?
     private(set) var notice: String?
     private(set) var pendingCount = 0
     var onChange: (() -> Void)?
@@ -54,7 +59,7 @@ final class RecordsModel {
 
     func reload() {
         do {
-            cards = showsDayList ? [] : try db.recordCards(on: day)
+            items = showsDayList ? [] : try db.recordItems(on: day)
             days = cashier ? [] : try db.ledgerDays(now: now)
             pendingCount = try db.pendingOps().count
         } catch {
@@ -63,29 +68,41 @@ final class RecordsModel {
     }
 
     func canUndo(_ card: RecordCard) -> Bool { (try? db.canVoid(card, now: now)) ?? false }
+    func canUndo(_ redeem: RedeemRecord) -> Bool { (try? db.canVoid(redeem, now: now)) ?? false }
 
-    /// 首页「记错了」：最近一张能撤的卡，直接打开 08
+    /// 点卡上的「撤销」：打开 08
+    func askUndo(_ item: RecordItem) {
+        switch item {
+        case .card(let c): undoCard = c
+        case .redeem(let r): undoRedeem = r
+        }
+    }
+
+    /// 首页「记错了」：最近一项（流水卡或换购）能撤的话，直接打开 08
     func openLatestUndo() {
-        guard let last = try? db.lastRecord(), canUndo(last) else { return }
+        guard let last = try? db.lastRecordItem(), (try? db.canVoid(last, now: now)) == true else { return }
         if !cashier { tab = .today; openDay = nil }
         if !cashier, last.day != LocalDB.shanghaiDay(now).description {
             if last.day == LocalDB.shanghaiDay(now.addingTimeInterval(-86_400)).description { tab = .yesterday }
             else { tab = .earlier; openDay = try? CalendarDate(last.day) }
         }
-        undoCard = last
+        askUndo(last)
     }
 
     /// 「整笔都撤销」/「只撤这样」
     func undo(_ target: VoidTarget) {
         do {
             switch try db.void(target, at: now) {
-            case .voided: notice = "撤销了，库存已加回"
+            case .voided:
+                // 换购不动库存，不说「库存已加回」
+                if case .redeem = target { notice = "撤销了" } else { notice = "撤销了，库存已加回" }
             case .alreadyVoided: notice = "这笔已经撤过了"
             }
         } catch {
             notice = SellModel.describe(error)
         }
         undoCard = nil
+        undoRedeem = nil
         reload()
         onChange?()
     }
@@ -124,6 +141,11 @@ final class RecordsModel {
         var s = "\(c.time) \(c.deviceLabel)记的\(c.kindText)"
         if let a = c.amountFen, c.type == .sale { s += "，实收 ¥\(Money.yuanString(Int(a)))" }
         return s
+    }
+
+    /// 换购的 08 副标题「19:40 柜台手机记的换购，收了 ¥8.00」
+    static func undoSubtitle(_ r: RedeemRecord) -> String {
+        "\(r.time) \(r.deviceLabel)记的换购，收了 ¥\(Money.yuanString(Int(r.amountFen)))"
     }
 
     /// 08 的黄条：「这笔抹了 ¥0.50，撤一样按比例退」；多收「这笔多收了 ¥x」；没改价、只有一行不显示

@@ -21,6 +21,9 @@ import ShopCore
 ///   -uiPendingReason offline|network|unauthorized|other|deleting   「待传的账」面板当作这个原因
 ///   -uiLongName                                  多登记一个名字很长、单价很高的商品（码 6900000000017）
 ///   -uiRecords | -uiRecords none                S20：装上稿子 07a / 07b / 07c 的账（none = 一笔都没有，但「刚记的」走真数据）
+///   -uiRedeemSeed [last]                         H10：和 -uiRecords 一起用，今天多记两笔本机的换购（19:20 ¥8.00；18:30 ¥1.00 已撤销）；
+///                                                last = 再记一笔 19:40 ¥15.00（比 19:32 的卖出新，首页「刚记的」是它）
+///   -uiRedeemOpen <键>                           H10：首页一出来就弹换购面板并按这几个键（- = 不按；末尾 = 再按「记一笔」）
 ///   -uiRecordsTab yesterday|earlier、-uiRecordsDay N   记的账页一打开就切到这一栏 / 点开 07c 第 N 天
 ///   -uiReviewGoods                               S25：两样待确认商品（白象有单件码；另一样卖价 0、没条码）
 ///   -uiReviewOutcome applied|stale               S25：22b 交补全的假通道（不连服务器）；22「补进价」同一个通道
@@ -234,6 +237,13 @@ extension UIFixture {
         try db.applyPulledLedger(batches: batches, entries: entries)
         // 19:32 本机的卖出（稿子 03 / 08：53.50 抹到 53.00），还没传上去
         try sale([("6901234500011", 1), ("6901035600016", 4), ("6902514300011", 1)], paid: 5300, at: at("19:32"))
+        // H10：-uiRedeemSeed 再记几笔本机的换购（和上面的卡按时间混排）
+        if let j = args.firstIndex(of: "-uiRedeemSeed") {
+            let voided = try db.recordRedeem(amountFen: Fen(100), at: at("18:30"))
+            try db.void(.redeem(voided.id), at: at("18:31"))
+            try db.recordRedeem(amountFen: Fen(800), at: at("19:20"))
+            if j + 1 < args.count, args[j + 1] == "last" { try db.recordRedeem(amountFen: Fen(1500), at: at("19:40")) }
+        }
         return true
     }
 
