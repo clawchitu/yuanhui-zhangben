@@ -1,6 +1,6 @@
 // S07 性质测试：随机账本 → 报表 = 从流水按 §5.3 的定义独立重算（JS 逐行求和），对账等式恒成立。
 // 随机生成进货（带 / 不带到期日）、期初（填 / 不填进价）、卖出（多行、优惠）、撤销（单行 / 整批，可能跨天跨月）、盘点、
-// 待确认补全（补记成本）、扔掉 / 退货，occurred_at 随机落在 10 月 25 日到 11 月 20 日之间、按随机顺序到达（盘点之后才到的更早流水走迟到补偿）。
+// 待确认补全（补记成本）、扔掉 / 退货、换购和撤销换购（H10），occurred_at 随机落在 10 月 25 日到 11 月 20 日之间、按随机顺序到达（盘点之后才到的更早流水走迟到补偿）。
 // 每组结束后比对：两个月的月报、每个有流水的日子和几个空日子的日报、07c 逐页拼起来 = 重算的日子列表（只列笔数 > 0 或金额非零的日子）；本月月末货值 = 全部商品投影货值之和（I2）。
 // 组数：REPORT_PROP_RUNS（默认 300）。
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "./helpers/db.ts";
 import { TestClock, login, makeApp, makeLoginShop } from "./helpers/auth.ts";
 import { op, syncOk, upsertFull, type Op } from "./helpers/sync.ts";
-import { allEntries, expectMonthMatches, recompute, shopIO } from "./helpers/reports.ts";
+import { allEntries, allRedeems, expectMonthMatches, recompute, shopIO } from "./helpers/reports.ts";
 
 const RUNS = Number(process.env.REPORT_PROP_RUNS ?? 300);
 /** 覆盖统计：证明随机账本真的走到了各种口径（不是一直空账） */
@@ -32,7 +32,9 @@ type Gen =
   | { k: "void"; target: number; whole: boolean; t: number }
   | { k: "count"; p: number; delta: number; t: number }
   | { k: "review"; p: number; n: number; cost: number; t: number }
-  | { k: "dispose"; p: number; actual: number; action: "discard" | "return"; t: number };
+  | { k: "dispose"; p: number; actual: number; action: "discard" | "return"; t: number }
+  | { k: "redeem"; amount: number; t: number }
+  | { k: "void_redeem"; target: number; t: number };
 
 const P = 3;
 const tArb = fc.double({ min: 0, max: 1, noNaN: true }).map((x) => Math.floor(T0 + x * SPAN));
@@ -52,6 +54,8 @@ const genArb: fc.Arbitrary<Gen> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ k: fc.constant("count" as const), p: fc.nat(P - 1), delta: fc.integer({ min: -5, max: 5 }), t: tArb }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("review" as const), p: fc.nat(P - 1), n: fc.integer({ min: 0, max: 20 }), cost: fc.integer({ min: 0, max: 400 }), t: tArb }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("dispose" as const), p: fc.nat(P - 1), actual: fc.integer({ min: 0, max: 5 }), action: fc.constantFrom("discard" as const, "return" as const), t: tArb }) },
+  { weight: 3, arbitrary: fc.record({ k: fc.constant("redeem" as const), amount: fc.constantFrom(100, 500, 800, 1500, 1, 99_999_999), t: tArb }) },
+  { weight: 3, arbitrary: fc.record({ k: fc.constant("void_redeem" as const), target: fc.nat(), t: tArb }) },
 );
 const scenarioArb = fc.record({ gens: fc.array(genArb, { minLength: 4, maxLength: 22 }), order: fc.array(fc.nat(), { minLength: 22, maxLength: 22 }) });
 
@@ -73,6 +77,7 @@ async function run(s: Scenario) {
     // 到达顺序：按随机键稳定排序（时间上更早的可能更晚到）
     const idx = s.gens.map((_, i) => i).sort((a, b) => (s.order[a]! % 7) - (s.order[b]! % 7) || a - b);
     const sales: Array<{ batch: string; entries: string[] }> = [];
+    const redeemIds: string[] = [];
     for (const i of idx) {
       const g = s.gens[i]!;
       const at = new Date(g.t);
@@ -112,6 +117,16 @@ async function run(s: Scenario) {
           o = op("expiry_dispose", { lot_id: lot.id, handle_ver: lot.handle_ver, actual_qty: g.actual, action: g.action, entry_id: randomUUID() }, { at });
           break;
         }
+        case "redeem": {
+          const id = randomUUID();
+          redeemIds.push(id);
+          o = op("redeem", { redeem_id: id, amount_fen: g.amount }, { at });
+          break;
+        }
+        case "void_redeem":
+          // 撤销两次第二次无操作；撤销时间可能在别的日子、别的月
+          if (redeemIds.length > 0) o = op("void", { target: { redeem_id: redeemIds[g.target % redeemIds.length]! } }, { at });
+          break;
       }
       if (o) await send(o); // 被拒（stale、invalid）的也没关系：报表只看入了账的流水
     }
@@ -128,9 +143,18 @@ async function run(s: Scenario) {
         if (orig.occurred_at.getTime() < Date.parse("2026-11-01T00:00:00+08:00") && e.occurred_at.getTime() >= Date.parse("2026-11-01T00:00:00+08:00")) mark("cross_month_void");
       }
     }
+    const rds = await allRedeems(tdb, shop.storeId);
+    const NOV = Date.parse("2026-11-01T00:00:00+08:00");
+    for (const r of rds) {
+      mark(r.reverses_id === null ? "redeem" : "redeem_reversal");
+      if (r.reverses_id !== null) {
+        const orig = rds.find((x) => x.id === r.reverses_id)!;
+        if (orig.occurred_at.getTime() < NOV !== r.occurred_at.getTime() < NOV) mark("cross_month_redeem_void");
+      }
+    }
     for (const month of ["2026-10", "2026-11"]) {
       const m = await get(`/v1/reports/month?month=${month}`, "ReportMonth");
-      const r = recompute(es, month);
+      const r = recompute(es, month, rds);
       expectMonthMatches(m, r);
       // 每日柱状图之和 = 月合计
       expect(m.daily.reduce((x: number, d: any) => x + d.sold_fen, 0)).toBe(m.sold_fen);
@@ -142,13 +166,17 @@ async function run(s: Scenario) {
     const projected = (await tdb.kysely.selectFrom("products").select("stock_value_fen").where("store_id", "=", shop.storeId).execute()).reduce((x, p) => x + Number(p.stock_value_fen), 0);
     expect(nov.stock_value_end_fen).toBe(projected);
 
-    const r0 = recompute(es, "2026");
+    const r0 = recompute(es, "2026", rds);
     for (const day of [...r0.days, "2026-10-24", "2026-11-21"]) {
       const t = await get(`/v1/reports/today?date=${day}`, "ReportToday");
-      const r = recompute(es, day);
-      expect([t.sold_fen, t.profit_fen, t.discount_fen, t.count, t.cost_missing_count, t.loss_cost_missing_count], day).toEqual([
-        r.sold, r.profit, r.discount, r.records, r.costMissingProducts, r.lossMissing.count + r.lossMissing.expire_loss + r.lossMissing.supplier_return,
+      const r = recompute(es, day, rds);
+      expect([t.sold_fen, t.profit_fen, t.discount_fen, t.count, t.cost_missing_count, t.loss_cost_missing_count, t.redeem_fen], day).toEqual([
+        r.sold, r.profit, r.discount, r.records, r.costMissingProducts, r.lossMissing.count + r.lossMissing.expire_loss + r.lossMissing.supplier_return, r.redeem,
       ]);
+      // 那一天的换购原行（含已撤销的），不含冲销行、不含别的日子
+      const dayRedeems = (await get(`/v1/entries?date=${day}`)).redeems.map((x: any) => x.id).sort();
+      expect(dayRedeems, day).toEqual(rds.filter((x) => x.reverses_id === null && r.dayOf(x.occurred_at) === day).map((x) => x.id).sort());
+      if (dayRedeems.length > 0 && es.every((e) => r.dayOf(e.occurred_at) !== day)) mark("redeem_only_day");
     }
     // 07c 逐页（每页 2 天）拼起来 = 重算的日子列表（从近到远）
     const got: any[] = [];
@@ -161,7 +189,8 @@ async function run(s: Scenario) {
     }
     // 只列笔数 > 0 或金额非零的日子（§14 S07-7）：只有冲销行、金额又是 0 的日子（比如只撤销了别天的进货）不列
     const listed = [...r0.days].reverse().map((d) => {
-      const r = recompute(es, d);
+      const r = recompute(es, d, rds);
+      if (r.records === 0 && r.sold !== 0 && r.redeem !== 0) mark("redeem_reversal_only_day");
       return { date: d, count: r.records, amount_fen: r.sold };
     });
     if (listed.some((x) => x.count === 0 && x.amount_fen === 0)) mark("zero_day_hidden");
@@ -176,7 +205,8 @@ describe("报表性质测试（§5.3）", () => {
     await fc.assert(fc.asyncProperty(scenarioArb, run), { numRuns: RUNS });
     console.log("覆盖统计", JSON.stringify(seen));
     if (RUNS >= 100) {
-      for (const k of ["type:sale", "type:stock_in", "type:opening", "type:count", "type:cost_fix", "type:cost_adjust", "type:expire_loss", "type:supplier_return", "reversal", "cost_missing", "late_comp", "cross_month_void"]) {
+      for (const k of ["type:sale", "type:stock_in", "type:opening", "type:count", "type:cost_fix", "type:cost_adjust", "type:expire_loss", "type:supplier_return", "reversal", "cost_missing", "late_comp", "cross_month_void",
+        "redeem", "redeem_reversal", "cross_month_redeem_void", "redeem_only_day"]) {
         expect(seen[k] ?? 0, k).toBeGreaterThan(0);
       }
     }

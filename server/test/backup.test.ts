@@ -3,6 +3,7 @@
 // 删库 → 恢复到新库 → 按清单逐项比对 → 重放删除记录（已注销的店被重新删掉、旧令牌 401）→ 其余店和备份一致 → 换 epoch。
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { cpSync, mkdtempSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ import { promisify } from "node:util";
 import pg from "pg";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDb, quoteIdent, type Db } from "../src/db.ts";
+import { MIGRATIONS_DIR, createDb, listMigrations, migrate, quoteIdent, type Db } from "../src/db.ts";
 import { BackupCryptoError, decryptBuffer, decryptFile, encryptBuffer, encryptFile } from "../src/backup/crypto.ts";
 import { backupStatus, listBackups, uploadBackup, withBackupSnapshot } from "../src/backup/backup.ts";
 import { computeManifest, diffManifests, type Manifest } from "../src/backup/manifest.ts";
@@ -21,7 +22,7 @@ import { HEARTBEAT_KEY, LocalDirObjectStore, MemoryObjectStore, backupKeys, dele
 import { createTestDb, databaseUrl, type TestDb } from "./helpers/db.ts";
 import { TestClock, login, makeApp, makeLoginShop } from "./helpers/auth.ts";
 import { upsertFull, sync } from "./helpers/sync.ts";
-import { saleOp, shopIO, stockInOp } from "./helpers/reports.ts";
+import { redeemOp, saleOp, shopIO, stockInOp, voidOp } from "./helpers/reports.ts";
 
 const run = promisify(execFile);
 const PG_BIN = process.env.PG_BIN ? `${process.env.PG_BIN}/` : "";
@@ -29,6 +30,7 @@ const PASS = "test-only-passphrase-0123456789";
 const NOW = Date.parse("2026-11-20T03:00:00Z");
 
 let tdb: TestDb;
+const defaultDb = () => tdb;
 let work: string;
 beforeAll(async () => {
   tdb = await createTestDb();
@@ -92,7 +94,8 @@ describe("对象键", () => {
 });
 
 /** 一家店：登录、建两个商品、进货、卖出（全部经 /v1/sync） */
-async function makeShop(clock: TestClock) {
+async function makeShop(clock: TestClock, o: { redeems?: boolean; db?: TestDb } = {}) {
+  const tdb = o.db ?? defaultDb();
   const shop = await makeLoginShop(tdb);
   const app = makeApp(tdb, { clock });
   const boss = await login(app, shop.username);
@@ -106,6 +109,11 @@ async function makeShop(clock: TestClock) {
   const at = new Date(clock.t - 3_600_000).toISOString();
   await io.send(stockInOp(pids[0]!, 10, 1100, at), stockInOp(pids[1]!, 7, 1733, at), stockInOp(pids[0]!, 5, 1210, at));
   await io.send(saleOp([{ pid: pids[0]!, n: 3, price: 1500 }, { pid: pids[1]!, n: 2, price: 2350 }], at, 20).op);
+  // 换购（H10）：一笔留着（100）、一笔撤掉（800，原行 + 冲销行）→ 三行，合计 100
+  if (o.redeems !== false) {
+    const r = redeemOp(800, at);
+    await io.send(redeemOp(100, at).op, r.op, voidOp({ redeem_id: r.redeemId }, at));
+  }
   return { ...shop, app, token: boss.token, io, pids };
 }
 
@@ -142,6 +150,123 @@ async function dropDatabase(name: string) {
   await c.end();
 }
 
+const snapshotOf = (db: Db, at: Date) => db.kysely.transaction().setIsolationLevel("repeatable read").execute((trx) => computeManifest(trx, at));
+/** H10 之前的清单长什么样：每家店没有换购三项，月报没有 redeem_fen */
+function legacy(m: Manifest): Manifest {
+  const out = structuredClone(m) as Manifest;
+  for (const st of Object.values(out.stores)) {
+    delete st.redeems;
+    delete st.redeem_fen;
+    delete st.redeems_checksum;
+    for (const rep of Object.values(st.months)) delete (rep as { redeem_fen?: number }).redeem_fen;
+  }
+  return out;
+}
+
+// 用自己的库：「备份 → 删库 → 恢复」那一条要求 tdb 里只有它建的店，中途还会把 tdb 删掉
+describe("备份清单里的换购（H10）", () => {
+  let mdb: TestDb;
+  beforeAll(async () => {
+    mdb = await createTestDb();
+  });
+  afterAll(() => mdb.drop());
+
+  it("每家店带换购的行数、合计、校验和，月报带 redeem_fen；改一笔金额（合计变了 / 两笔一加一减合计不变）都比得出来", async () => {
+    const clock = new TestClock(NOW);
+    const shop = await makeShop(clock, { db: mdb });
+    const m = await snapshotOf(mdb, clock.now());
+    const st = m.stores[shop.storeId]!;
+    expect([st.redeems, st.redeem_fen, st.redeems_checksum]).toEqual([3, "100", expect.stringMatching(/^[0-9a-f]{32}$/)]);
+    const rep = st.months["2026-11"]!;
+    expect(rep.redeem_fen).toBe(100);
+    // 月报的卖了含换购：3 × 1500 + 2 × 2350 − 20 + 100
+    expect(rep.sold_fen).toBe(9180 + 100);
+    expect(diffManifests(m, await snapshotOf(mdb, clock.now()))).toEqual([]);
+
+    const set = (from: number, to: number) => mdb.kysely.updateTable("redeems").set({ amount_fen: String(to) }).where("store_id", "=", shop.storeId).where("amount_fen", "=", String(from)).execute();
+    // 100 → 101：合计、校验和、月报都对不上
+    await set(100, 101);
+    const d1 = diffManifests(m, await snapshotOf(mdb, clock.now()));
+    expect(d1).toEqual([
+      `店 ${shop.storeId} redeem_fen：备份 100，恢复后 101`,
+      expect.stringContaining(`店 ${shop.storeId} redeems_checksum：`),
+      `店 ${shop.storeId} 2026-11 月报不一致`,
+    ]);
+    // 再把 800 → 799：合计回到 100（月报也一样），只有校验和对不上
+    await set(800, 799);
+    expect(diffManifests(m, await snapshotOf(mdb, clock.now()))).toEqual([expect.stringContaining(`店 ${shop.storeId} redeems_checksum：`)]);
+    await set(101, 100);
+    await set(799, 800);
+    expect(diffManifests(m, await snapshotOf(mdb, clock.now()))).toEqual([]);
+    await shop.app.close();
+  });
+
+  it("旧格式的清单（H10 之前：没有换购三项、月报没有 redeem_fen）：缺项不比、不误报，在 notes 里说明；反过来新清单里有、恢复后没有照报", async () => {
+    const clock = new TestClock(NOW);
+    const plain = await makeShop(clock, { redeems: false, db: mdb });
+    const m = await snapshotOf(mdb, clock.now());
+    expect([m.stores[plain.storeId]!.redeems, m.stores[plain.storeId]!.redeem_fen, m.stores[plain.storeId]!.months["2026-11"]!.redeem_fen]).toEqual([0, "0", 0]);
+    const old = legacy(m);
+    expect(Object.keys(old.stores[plain.storeId]!).sort()).toEqual(["cogs_fen", "entries", "entries_checksum", "months", "products", "products_checksum", "value_delta_fen"]);
+    expect(JSON.stringify(old.stores)).not.toContain("redeem");
+    const notes: string[] = [];
+    expect(diffManifests(old, m, { notes })).toEqual([]);
+    expect(notes).toEqual(["备份清单是 H10（换购）之前的格式，没有这些项，没比：redeems、redeem_fen、redeems_checksum、月报 redeem_fen"]);
+    // 新格式比新格式：没有要说明的
+    const none: string[] = [];
+    expect(diffManifests(m, m, { notes: none })).toEqual([]);
+    expect(none).toEqual([]);
+    // 旧清单其余各项照样逐项比：流水被改照报
+    const bad = structuredClone(m) as Manifest;
+    bad.stores[plain.storeId]!.cogs_fen = "1";
+    expect(diffManifests(old, bad)).toEqual([expect.stringContaining(`店 ${plain.storeId} cogs_fen：`)]);
+    // 新清单里有换购三项、恢复后的库没有 → 是差异，不跳过
+    expect(diffManifests(m, old).filter((x) => x.includes(plain.storeId))).toEqual([
+      `店 ${plain.storeId} redeems：备份 0，恢复后 无`,
+      `店 ${plain.storeId} redeem_fen：备份 0，恢复后 无`,
+      expect.stringContaining(`店 ${plain.storeId} redeems_checksum：`),
+      `店 ${plain.storeId} 2026-11 月报不一致`,
+      `店 ${plain.storeId} 2026-10 月报不一致`,
+    ]);
+
+    // 0008 已上、报表还没带换购的那几天拍的备份：旧清单的「卖了」不含换购，库里又真有换购 → 月报不一致照报，并注明
+    await plain.io.send(redeemOp(500, new Date(clock.t - 3_600_000).toISOString()).op);
+    const d = diffManifests(old, await snapshotOf(mdb, clock.now())).filter((x) => x.includes(plain.storeId));
+    expect(d).toEqual([`店 ${plain.storeId} 2026-11 月报不一致（备份清单是 H10 之前的格式：那个月有换购的话，旧清单的卖了 / 赚了不含换购，属预期）`]);
+    await plain.app.close();
+  });
+
+  it("0008 之前拍的备份恢复出来没有 redeems 表：清单照样能算（不带换购三项，月报按没有换购算），和旧清单比对通过", async () => {
+    const t = await createTestDb({ migrate: false });
+    const dir = mkdtempSync(path.join(work, "mig-"));
+    try {
+      for (const f of listMigrations()) if (f.name < "0008") cpSync(path.join(MIGRATIONS_DIR, f.name), path.join(dir, f.name));
+      await migrate(t.pool, dir);
+      const clock = new TestClock(NOW);
+      const shop = await makeLoginShop(t);
+      const app = makeApp(t, { clock });
+      const boss = await login(app, shop.username);
+      const io = shopIO(app, boss.token, shop.epoch);
+      const u = upsertFull({ price: 1500 });
+      const at = new Date(clock.t - 3_600_000).toISOString();
+      await io.send(u, stockInOp(u.payload.product_id as string, 10, 1100, at), saleOp([{ pid: u.payload.product_id as string, n: 3, price: 1500 }], at).op);
+      await app.close();
+      const m = await snapshotOf(t, clock.now());
+      expect(m.tables.redeems).toBeUndefined();
+      expect(m.migrations.at(-1)!.startsWith("0007")).toBe(true);
+      const st = m.stores[shop.storeId]!;
+      expect("redeems" in st || "redeem_fen" in st || "redeems_checksum" in st).toBe(false);
+      expect([st.months["2026-11"]!.sold_fen, st.months["2026-11"]!.redeem_fen]).toEqual([4500, 0]);
+      // 当时拍的清单（旧格式）和现在算的逐项一致
+      const notes: string[] = [];
+      expect(diffManifests(legacy(m), m, { notes })).toEqual([]);
+      expect(notes).toHaveLength(1);
+    } finally {
+      await t.drop();
+    }
+  });
+});
+
 describe("备份 → 删库 → 恢复 → 重放删除记录", () => {
   it("和备份清单逐项一致；已注销的店不复活、旧令牌 401；没注销的店换 epoch 后补回备份之后的流水；恢复中可重来，恢复完成后不再清库", { timeout: 120_000 }, async () => {
     const clock = new TestClock(NOW);
@@ -165,6 +290,10 @@ describe("备份 → 删库 → 恢复 → 重放删除记录", () => {
     expect(manifest.stores[keep.storeId]!.entries).toBeGreaterThan(0);
     expect(Number(manifest.stores[keep.storeId]!.cogs_fen)).toBeGreaterThan(0);
     expect(manifest.stores[keep.storeId]!.months["2026-11"]!.sold_fen).toBeGreaterThan(0);
+    // 备份里有换购（H10）：三行、合计 100
+    expect(manifest.stores[keep.storeId]).toMatchObject({ redeems: 3, redeem_fen: "100" });
+    expect(manifest.stores[keep.storeId]!.months["2026-11"]!.redeem_fen).toBe(100);
+    expect(manifest.tables.redeems).toBe(6);
     const up = await uploadBackup(bucket, { dumpFile, manifest, passphrase: PASS, now: clock.now(), workDir: dir });
     const hb = JSON.parse((await bucket.get(HEARTBEAT_KEY))!.toString());
     expect(hb).toMatchObject({ backup_id: up.id, stores: 2 });
@@ -215,13 +344,20 @@ describe("备份 → 删库 → 恢复 → 重放删除记录", () => {
       expect(await prepareTarget(rdb.kysely, id, false)).toBe("reset");
       await pgRestore();
 
+      // ── 恢复后一笔换购的金额被改过（H10）→ 比对报错，同样不换 epoch、可以重来 ──
+      await rdb.kysely.updateTable("redeems").set({ amount_fen: "101" }).where("store_id", "=", keep.storeId).where("amount_fen", "=", "100").execute();
+      await expect(finishRestore(rdb.kysely, bucket, got, { dryRun: false })).rejects.toThrow(/redeem_fen：备份 100，恢复后 101[\s\S]*redeems_checksum/);
+      expect((await inspectTarget(rdb.kysely)).state).toBe("restoring");
+      expect(await prepareTarget(rdb.kysely, id, false)).toBe("reset");
+      await pgRestore();
+
       const dry = await finishRestore(rdb.kysely, bucket, got, { dryRun: true });
-      expect(dry).toMatchObject({ dry_run: true, deletions: 2, replayed: [doomed.storeId], epochs_rotated: 0, backup_id: id });
+      expect(dry).toMatchObject({ notes: [], dry_run: true, deletions: 2, replayed: [doomed.storeId], epochs_rotated: 0, backup_id: id });
       expect(await rdb.kysely.selectFrom("stores").select("id").where("id", "=", doomed.storeId).executeTakeFirst()).toBeTruthy();
       expect((await inspectTarget(rdb.kysely)).state).toBe("restoring");
 
       const rep = await finishRestore(rdb.kysely, bucket, got, { dryRun: false });
-      expect(rep).toMatchObject({ dry_run: false, deletions: 2, replayed: [doomed.storeId], epochs_rotated: 1, backup_id: id });
+      expect(rep).toMatchObject({ notes: [], dry_run: false, deletions: 2, replayed: [doomed.storeId], epochs_rotated: 1, backup_id: id });
       expect(await inspectTarget(rdb.kysely)).toMatchObject({ state: "restored", backupId: id });
       const fresh = await checkRestored(rdb, got);
 

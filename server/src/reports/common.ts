@@ -1,5 +1,5 @@
 // 报表公共部分（§5.3）：上海时区的日 / 月界线、按时间段对流水求和的那一条 SQL。
-// 所有数字都只由 entries 求和得出（不读商品投影），因此「报表 = 从流水按定义重算」是逐分成立的。
+// 所有数字都只由 entries 和 redeems（换购，H10）求和得出（不读商品投影），因此「报表 = 从流水按定义重算」是逐分成立的。
 import { sql, type Kysely, type RawBuilder, type Transaction } from "kysely";
 import type { Database } from "../db.ts";
 import { shanghaiDay } from "../auth/guard.ts";
@@ -54,10 +54,14 @@ export const monthOf = (d: Date) => shanghaiDay(d).slice(0, 7);
 
 /** 一个时间段 [from, to) 内的流水合计（§5.3 的全部口径） */
 export interface Totals {
-  /** 卖了 = Σ 卖出行 amount_fen（含冲销行；cost_fix 不算） */
+  /** 卖了 = Σ 卖出行 amount_fen（含冲销行；cost_fix 不算）+ 换购 */
   sold: number;
-  /** 赚了 = Σ 进价已知卖出行 (amount − cogs) + Σ cost_fix 行 (amount − cogs) */
+  /** 赚了 = Σ 进价已知卖出行 (amount − cogs) + Σ cost_fix 行 (amount − cogs) + 换购（成本算 0） */
   profit: number;
+  /** 换购 = Σ redeems.amount_fen（含冲销行，按各自的 occurred_at 归日；H10）。已经算在 sold 和 profit 里 */
+  redeem: number;
+  /** 换购原行（非冲销行）的 op 个数：「记了 N 笔」里换购的那一部分 */
+  redeemRecords: number;
   /** 优惠 = Σ 卖出行 (list_amount − amount)；只算卖出行，cost_fix 的 list_amount 是 0，算进去会变成负优惠 */
   discount: number;
   /** 过期损耗 = Σ expire_loss 行 cogs_fen */
@@ -92,11 +96,15 @@ const TOTALS_SELECT = sql`
 
 type TotalsRow = Record<string, string | number>;
 
-function toTotals(r: TotalsRow): Totals {
-  const n = (k: string) => int(r[k] as string);
+/** r 为空 = 这段时间没有流水（只有换购的日子），流水各项全 0 */
+function toTotals(r: TotalsRow | undefined, rd: RedeemSum = NO_REDEEM): Totals {
+  const n = (k: string) => (r ? int(r[k] as string) : 0);
+  const c = (k: string) => (r ? Number(r[k]) : 0);
   return {
-    sold: n("sold"),
-    profit: n("profit"),
+    sold: int(n("sold") + rd.fen),
+    profit: int(n("profit") + rd.fen),
+    redeem: rd.fen,
+    redeemRecords: rd.records,
     discount: n("discount"),
     expireLoss: n("expire_loss"),
     value: {
@@ -109,24 +117,59 @@ function toTotals(r: TotalsRow): Totals {
       expire_loss: n("v_expire_loss"),
       supplier_return: n("v_supplier_return"),
     },
-    costMissingProducts: Number(r.cm_products),
-    costMissingSales: Number(r.cm_sales),
-    lossMissing: { count: Number(r.lm_count), expire_loss: Number(r.lm_expire_loss), supplier_return: Number(r.lm_supplier_return) },
+    costMissingProducts: c("cm_products"),
+    costMissingSales: c("cm_sales"),
+    lossMissing: { count: c("lm_count"), expire_loss: c("lm_expire_loss"), supplier_return: c("lm_supplier_return") },
   };
 }
 
-export async function totals(db: Q, storeId: string, from: Bound, to: Bound): Promise<Totals> {
-  const r = await sql<TotalsRow>`SELECT ${TOTALS_SELECT} FROM entries
-    WHERE store_id = ${storeId} AND occurred_at >= ${from} AND occurred_at < ${to}`.execute(db);
-  return toTotals(r.rows[0]!);
+/** 一段时间里的换购合计和笔数 */
+interface RedeemSum {
+  fen: number;
+  records: number;
+}
+const NO_REDEEM: RedeemSum = { fen: 0, records: 0 };
+
+/**
+ * 换购的求和（§5.3，H10）：金额含冲销行，各按自己的 occurred_at 归日；笔数只数原行（撤销本身不算一笔，记了又撤的仍算）。
+ * 换购的 op 只写 redeems、不写 entries，所以和 RECORD_COUNT_SQL 数出来的 op 不会重复。走 redeems_occurred_idx (store_id, occurred_at)。
+ */
+export const REDEEM_SELECT = sql`
+  COALESCE(SUM(amount_fen), 0)::text AS redeem,
+  COUNT(DISTINCT op_id) FILTER (WHERE reverses_id IS NULL)::int AS redeem_n`;
+const toRedeem = (r: { redeem: string; redeem_n: number }): RedeemSum => ({ fen: int(r.redeem), records: Number(r.redeem_n) });
+
+/**
+ * 报表选项。withoutRedeems：不查 redeems 表，换购一律算 0。只给恢复备份时用：0008 之前拍的备份恢复出来没有这张表
+ *（backup/manifest.ts），那时候也不可能有换购。
+ */
+export interface ReportOptions {
+  withoutRedeems?: boolean;
 }
 
-/** 按上海日期分组的合计（只返回有流水的日子） */
-export async function totalsByDay(db: Q, storeId: string, from: Bound, to: Bound): Promise<Map<string, Totals>> {
+export async function totals(db: Q, storeId: string, from: Bound, to: Bound, o: ReportOptions = {}): Promise<Totals> {
+  const r = await sql<TotalsRow>`SELECT ${TOTALS_SELECT} FROM entries
+    WHERE store_id = ${storeId} AND occurred_at >= ${from} AND occurred_at < ${to}`.execute(db);
+  if (o.withoutRedeems) return toTotals(r.rows[0]!);
+  const rd = await sql<{ redeem: string; redeem_n: number }>`SELECT ${REDEEM_SELECT} FROM redeems
+    WHERE store_id = ${storeId} AND occurred_at >= ${from} AND occurred_at < ${to}`.execute(db);
+  return toTotals(r.rows[0]!, toRedeem(rd.rows[0]!));
+}
+
+/** 按上海日期分组的合计（只返回有流水或有换购的日子） */
+export async function totalsByDay(db: Q, storeId: string, from: Bound, to: Bound, o: ReportOptions = {}): Promise<Map<string, Totals>> {
   const r = await sql<TotalsRow & { day: string }>`SELECT ${DAY_OF_SQL} AS day, ${TOTALS_SELECT}
     FROM entries WHERE store_id = ${storeId} AND occurred_at >= ${from} AND occurred_at < ${to}
     GROUP BY 1`.execute(db);
-  return new Map(r.rows.map((row) => [row.day, toTotals(row)]));
+  const rd = o.withoutRedeems
+    ? []
+    : (await sql<{ day: string; redeem: string; redeem_n: number }>`SELECT ${DAY_OF_SQL} AS day, ${REDEEM_SELECT}
+        FROM redeems WHERE store_id = ${storeId} AND occurred_at >= ${from} AND occurred_at < ${to}
+        GROUP BY 1`.execute(db)).rows;
+  const redeemOf = new Map(rd.map((x) => [x.day, toRedeem(x)]));
+  const out = new Map(r.rows.map((row) => [row.day, toTotals(row, redeemOf.get(row.day))]));
+  for (const [day, x] of redeemOf) if (!out.has(day)) out.set(day, toTotals(undefined, x));
+  return out;
 }
 
 /** 某一时刻之前（不含）全部流水的 value_delta 之和 = 那一刻的店里货值（I2 对全部商品求和） */
@@ -139,6 +182,7 @@ export async function stockValueBefore(db: Q, storeId: string, t: Bound): Promis
 /**
  * 「笔数」：一次记账操作算一笔 = 这段时间里原行（非冲销行）的不同 op 个数，不算系统生成的 cost_adjust。
  * 一笔卖出（一个 sale_batch）算一笔；撤销本身只产生冲销行和 cost_adjust，不算一笔；补全产生的 opening + cost_fix 同属一个 op，算一笔。
+ * 这里只数 entries；换购（H10）在 redeems 表，另加 REDEEM_SELECT 的 redeem_n（Totals.redeemRecords）。
  */
 export const RECORD_COUNT_SQL = sql`COUNT(DISTINCT op_id) FILTER (WHERE reverses_entry_id IS NULL AND type <> 'cost_adjust')::int`;
 
