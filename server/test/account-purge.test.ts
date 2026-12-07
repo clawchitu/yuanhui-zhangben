@@ -14,7 +14,7 @@ import { bearer, login, makeApp, makeLoginShop, pair, PASSWORD, TestClock } from
 import { newBarcode, op, syncOk, upsertFull } from "./helpers/sync.ts";
 import { readZip } from "./helpers/zip.ts";
 import { parseCsv } from "../src/export/csv.ts";
-import { EXPORT_FILES, MONTH_HEADER, writeStoreExport } from "../src/export/store-export.ts";
+import { EXPORT_FILES, MONTH_HEADER, REDEEM_HEADER, writeStoreExport } from "../src/export/store-export.ts";
 import { reportMonth } from "../src/reports/month.ts";
 import { AliOssObjectStore, LocalDirObjectStore, MemoryObjectStore, archiveStoreFromConfig, objectStoreFromConfig, candidateKey, deletionKey, imageKey, storePrefix } from "../src/lookup/oss.ts";
 import { loadConfig, type Config } from "../src/config.ts";
@@ -61,6 +61,7 @@ async function shopWithBooks(clock: TestClock, name: string) {
   const a = randomUUID();
   const b = randomUUID();
   const s1 = randomUUID();
+  const r0 = randomUUID();
   const r1 = randomUUID();
   const ca = newBarcode();
   const cb = newBarcode();
@@ -81,13 +82,13 @@ async function shopWithBooks(clock: TestClock, name: string) {
     }, { at: "2026-11-10T08:00:00Z" }),
     op("void", { target: { entry_id: s1 } }, { at: "2026-11-11T08:00:00Z" }),
     // 换购（H10）：一笔留着、一笔撤掉（原行 + 自引用的冲销行）。清除要把 redeems 删在 ops 之前，否则被外键挡住
-    op("redeem", { redeem_id: randomUUID(), amount_fen: 100 }, { at: "2026-11-10T08:00:00Z" }),
+    op("redeem", { redeem_id: r0, amount_fen: 100 }, { at: "2026-11-10T08:00:00Z" }),
     op("redeem", { redeem_id: r1, amount_fen: 800 }, { at: "2026-11-10T08:00:00Z" }),
     op("void", { target: { redeem_id: r1 } }, { at: "2026-11-11T08:00:00Z" }),
   ];
   const r = await syncOk(app, boss.token, { epoch: shop.epoch, ops });
   expect(r.results.map((x: { status: string }) => x.status), JSON.stringify(r.results)).toEqual(ops.map(() => "applied"));
-  return { ...shop, app, boss, productIds: [a, b] };
+  return { ...shop, app, boss, productIds: [a, b], redeemIds: [r0, r1] };
 }
 
 async function zipOf(storeId: string, now: Date, pageSize?: number) {
@@ -171,6 +172,22 @@ describe("导出包", () => {
     expect(body.length).toBe(Number((await sql<{ n: string }>`SELECT count(*)::text AS n FROM entries WHERE store_id = ${yh.storeId}`.execute(tdb.kysely)).rows[0]!.n));
     expect(body.map((r) => Number(r[col("序号")]))).toEqual(body.map((_, i) => i + 1));
 
+    // 换购.csv（H10）：逐行。两笔原行同一时刻（按 id 排），8 元那笔带撤销时间，后面一行冲销（金额取反、指向原行）
+    const redeems = csv(files, "换购.csv");
+    const label = (await tdb.kysely.selectFrom("devices").select("label").where("id", "=", yh.boss.deviceId).executeTakeFirstOrThrow()).label;
+    const [r0, r1] = yh.redeemIds as [string, string];
+    const reversal = (await tdb.kysely.selectFrom("redeems").select("id").where("store_id", "=", yh.storeId).where("reverses_id", "=", r1).executeTakeFirstOrThrow()).id;
+    expect(redeems).toEqual([
+      REDEEM_HEADER,
+      ...[
+        [r0, "2026-11-10 16:00:00", "否", "", "1.00", label, ""],
+        [r1, "2026-11-10 16:00:00", "否", "", "8.00", label, "2026-11-11 16:00:00"],
+      ].sort((x, y) => (x[0]! < y[0]! ? -1 : 1)),
+      [reversal, "2026-11-11 16:00:00", "是", r1, "-8.00", label, ""],
+    ]);
+    expect(REDEEM_HEADER).toEqual(["换购id", "时间(北京)", "冲销", "冲销的换购id", "金额(元)", "记账手机", "已撤销时间"]);
+    expect(files.get("说明.txt")!.toString("utf8")).toContain("换购.csv");
+
     const months = csv(files, "月报.csv");
     expect(months[0]).toEqual(MONTH_HEADER);
     expect(months.slice(1).map((r) => r[0])).toEqual(["2026-10", "2026-11"]);
@@ -182,15 +199,20 @@ describe("导出包", () => {
       expect([mcol("卖了(元)"), mcol("赚了(元)"), mcol("优惠(元)"), mcol("月初货值(元)"), mcol("月末货值(元)")]).toEqual([
         rep.sold_fen, rep.profit_fen, rep.discount_fen, rep.reconciliation.stock_value_start_fen, rep.stock_value_end_fen,
       ]);
-      // 流水.csv 按月加起来 = 月报：卖了 = 当月卖出行实收之和（含冲销行），货值变化之和 = 月末 − 月初
+      // 流水.csv 和换购.csv 按月加起来 = 月报：卖了 = 当月卖出行实收之和（含冲销行）+ 当月换购（含冲销行，H10），货值变化之和 = 月末 − 月初
       const inMonth = body.filter((r) => r[col("时间(北京)")]!.startsWith(month));
-      const sold = inMonth.filter((r) => r[col("类型")] === "卖出").reduce((s, r) => s + yuanToFen(r[col("实收金额(元)")]!), 0);
+      const sale = inMonth.filter((r) => r[col("类型")] === "卖出").reduce((s, r) => s + yuanToFen(r[col("实收金额(元)")]!), 0);
+      const redeem = redeems.slice(1).filter((r) => r[1]!.startsWith(month)).reduce((s, r) => s + yuanToFen(r[4]!), 0);
       const dv = inMonth.reduce((s, r) => s + yuanToFen(r[col("货值变化(元)")]!), 0);
-      expect(sold).toBe(rep.sold_fen);
+      expect(sale + redeem).toBe(rep.sold_fen);
+      expect([mcol("换购(元)"), redeem]).toEqual([rep.redeem_fen, rep.redeem_fen]);
       expect(dv).toBe(rep.stock_value_end_fen - rep.reconciliation.stock_value_start_fen);
     }
-    // 十月卖了 9 元、十一月撤销冲掉 9 元、又卖了 15 元（抹零 0.5 元）
-    expect(months.slice(1).map((r) => [r[1], r[3]])).toEqual([["9.00", "0.00"], ["6.00", "0.50"]]);
+    // 十月卖了 9 元、十一月撤销冲掉 9 元、又卖了 15 元（抹零 0.5 元）、换购 1 元（记 1 元和 8 元，8 元那笔次日撤销）
+    expect(months.slice(1).map((r) => [r[1], r[3], r[MONTH_HEADER.length - 1]])).toEqual([["9.00", "0.00", "0.00"], ["7.00", "0.50", "1.00"]]);
+    expect(MONTH_HEADER[MONTH_HEADER.length - 1]).toBe("换购(元)");
+    // 十一月「赚了」含换购，和 App 的月报同一个数
+    expect(yuanToFen(months[2]![2]!)).toBe((await reportMonth(tdb.kysely, yh.storeId, "2026-11", clock.now())).profit_fen);
     await yh.app.close();
     await other.app.close();
   });
@@ -227,6 +249,43 @@ describe("导出包", () => {
     }
     expect(months.map((m) => m[1])).toEqual(["1.00", "4.00", "0.00"]);
     await app.close();
+  });
+
+  it("只有换购、没有流水的店：月报.csv 从第一笔换购那个月列起，换购.csv 和月报的「换购」「卖了」「赚了」对得上；别的店的换购不进来（H10）", async () => {
+    const clock = new TestClock(T0);
+    const other = await shopWithBooks(clock, "隔壁换购店");
+    const shop = await makeLoginShop(tdb, { name: "只换购店" });
+    const app = makeApp(tdb, { clock });
+    const boss = await login(app, shop.username);
+    const ids = [randomUUID(), randomUUID()];
+    const ops = [
+      op("redeem", { redeem_id: ids[0], amount_fen: 500 }, { at: "2026-09-30T15:59:59Z" }), // 北京 9-30 23:59:59
+      op("redeem", { redeem_id: ids[1], amount_fen: 1500 }, { at: "2026-09-30T16:00:00Z" }), // 北京 10-01 00:00:00
+      op("void", { target: { redeem_id: ids[0] } }, { at: "2026-11-05T02:00:00Z" }), // 跨月撤销：冲销算在十一月
+    ];
+    const r = await syncOk(app, boss.token, { epoch: shop.epoch, ops });
+    expect(r.results.map((x: { status: string }) => x.status)).toEqual(["applied", "applied", "applied"]);
+    const pt = new PassThrough();
+    pt.resume();
+    expect(await writeStoreExport(tdb.kysely, shop.storeId, pt, clock.now())).toEqual({ products: 0, barcodes: 0, entries: 0, redeems: 3, months: ["2026-09", "2026-10", "2026-11"] });
+    const files = readZip(await zipOf(shop.storeId, clock.now()));
+    const redeems = csv(files, "换购.csv").slice(1);
+    expect(redeems.map((x) => [x[0], x[1], x[2], x[3], x[4], x[6]])).toEqual([
+      [ids[0], "2026-09-30 23:59:59", "否", "", "5.00", "2026-11-05 10:00:00"],
+      [ids[1], "2026-10-01 00:00:00", "否", "", "15.00", ""],
+      [expect.any(String), "2026-11-05 10:00:00", "是", ids[0], "-5.00", ""],
+    ]);
+    for (const id of other.redeemIds) expect(files.get("换购.csv")!.toString("utf8")).not.toContain(id);
+    const last = MONTH_HEADER.length - 1;
+    // 月份、卖了、赚了、换购
+    expect(csv(files, "月报.csv").slice(1).map((m) => [m[0], m[1], m[2], m[last]])).toEqual([
+      ["2026-09", "5.00", "5.00", "5.00"],
+      ["2026-10", "15.00", "15.00", "15.00"],
+      ["2026-11", "-5.00", "-5.00", "-5.00"],
+    ]);
+    expect(csv(files, "流水.csv")).toHaveLength(1);
+    await app.close();
+    await other.app.close();
   });
 
   it("分页导出（每页 1、2、3 行）与一次导完逐字节相同", async () => {

@@ -139,6 +139,8 @@ export interface RestoreReport {
   epochs_rotated: number;
   backup_id: string;
   dry_run: boolean;
+  /** 清单里没比的项（旧格式的清单缺项，H10），不算不一致，打出来给人看 */
+  notes: string[];
 }
 
 /** pg_restore 之后：比对清单 → 重放删除记录 → 再比对 → 换 epoch。比对不一致 → RestoreError（不换 epoch，库留着排查） */
@@ -150,12 +152,13 @@ export async function finishRestore(db: Kysely<Database>, store: ObjectStore, ma
   const taken = new Date(manifest.taken_at);
   const snap = () => db.transaction().setIsolationLevel("repeatable read").execute((trx) => computeManifest(trx, taken));
   const before = await snap();
-  const d1 = diffManifests(manifest, before);
+  const notes: string[] = [];
+  const d1 = diffManifests(manifest, before, { notes });
   if (d1.length) throw new RestoreError(`恢复后和备份清单不一致：\n${d1.join("\n")}`);
   const deletions = await listDeletions(store);
   const present = deletions.filter((d) => before.stores[d.storeId]).map((d) => d.storeId);
   if (o.dryRun) {
-    return { backup_taken_at: manifest.taken_at, stores_in_backup: Object.keys(manifest.stores).length, deletions: deletions.length, replayed: present, epochs_rotated: 0, backup_id: backupId, dry_run: true };
+    return { backup_taken_at: manifest.taken_at, stores_in_backup: Object.keys(manifest.stores).length, deletions: deletions.length, replayed: present, epochs_rotated: 0, backup_id: backupId, dry_run: true, notes };
   }
   for (const d of deletions) await replayDeletion(db, d.storeId, d.purgedAt);
   const after = await snap();
@@ -175,5 +178,6 @@ export async function finishRestore(db: Kysely<Database>, store: ObjectStore, ma
     epochs_rotated: Number(r.numUpdatedRows),
     backup_id: backupId,
     dry_run: false,
+    notes,
   };
 }

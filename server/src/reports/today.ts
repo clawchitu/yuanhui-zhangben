@@ -1,4 +1,4 @@
-// 今天的账（设计稿 09，§5.3）：卖了、赚了、优惠、笔数、卖得最好、快没货、快过期。
+// 今天的账（设计稿 09，§5.3）：卖了、赚了、优惠、换购、笔数、卖得最好、快没货、快过期。
 // 前四项只由所选那一天（上海时间）的流水求和；「快没货」「快过期」是店里现在的状态，与所选日期无关，按服务器的今天算。
 import { sql, type Kysely } from "kysely";
 import type { Database } from "../db.ts";
@@ -22,6 +22,8 @@ export interface ReportToday {
   sold_fen: number;
   profit_fen: number;
   discount_fen: number;
+  /** 换购（H10）= Σ redeems.amount_fen，含冲销行；已经算在 sold_fen、profit_fen 里 */
+  redeem_fen: number;
   count: number;
   cost_missing_count: number;
   loss_cost_missing_count: number;
@@ -88,7 +90,9 @@ export async function reportToday(db: Kysely<Database>, storeId: string, date: s
       sold_fen: t.sold,
       profit_fen: t.profit,
       discount_fen: t.discount,
-      count: Number(c.rows[0]!.n),
+      redeem_fen: t.redeem,
+      // 笔数含当天的换购原行（§5.3）
+      count: Number(c.rows[0]!.n) + t.redeemRecords,
       cost_missing_count: t.costMissingProducts,
       loss_cost_missing_count: t.lossMissing.count + t.lossMissing.expire_loss + t.lossMissing.supplier_return,
       top_sellers: await topSellers(trx, storeId, from, to),

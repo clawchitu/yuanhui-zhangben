@@ -5,7 +5,8 @@
 //   商品.csv   每个商品一行（含已停用的）：卖价、库存、货值、最近进价……
 //   条码.csv   每个条码一行（含已解绑的，标出解绑时间）
 //   流水.csv   全部流水（含冲销行、补记成本行），按记账顺序
-//   月报.csv   从第一笔流水那个月到本月，每月一行，数字和 App 里「本月的账」同一套算法（reportMonthIn）
+//   换购.csv   全部换购（H10，含冲销行），按时间
+//   月报.csv   从第一笔流水或换购那个月到本月，每月一行，数字和 App 里「本月的账」同一套算法（reportMonthIn）
 // 只导这一家店：每条查询都按 store_id 过滤。整份导出在一个可重复读的只读事务里读，流水和月报看到同一份快照，合计一定对得上。
 // 大数据量：每张表按主键 / seq 分页（keyset，每页 pageSize 行），边读边压缩边写出（ZipWriter），内存里只有一页。
 import type { Writable } from "node:stream";
@@ -18,7 +19,7 @@ import { ZipWriter } from "./zip.ts";
 
 export const EXPORT_PAGE_SIZE = 1000;
 
-export const EXPORT_FILES = ["说明.txt", "商品.csv", "条码.csv", "流水.csv", "月报.csv"] as const;
+export const EXPORT_FILES = ["说明.txt", "商品.csv", "条码.csv", "流水.csv", "换购.csv", "月报.csv"] as const;
 
 const ENTRY_TYPE: Record<string, string> = {
   sale: "卖出",
@@ -37,9 +38,11 @@ export const ENTRY_HEADER = [
   "序号", "流水id", "时间(北京)", "类型", "冲销", "冲销的流水id", "商品id", "商品名称", "条码", "单位", "每件数量", "件数", "数量变化",
   "标价金额(元)", "实收金额(元)", "成本(元)", "货值变化(元)", "进价未知", "到期日", "卖出单id", "记账手机", "已撤销时间",
 ];
+/** 换购没有商品，列照「流水」的写法：时间、冲销 / 冲销指向、金额、哪台手机、撤销时间 */
+export const REDEEM_HEADER = ["换购id", "时间(北京)", "冲销", "冲销的换购id", "金额(元)", "记账手机", "已撤销时间"];
 export const MONTH_HEADER = [
   "月份", "卖了(元)", "赚了(元)", "优惠(元)", "过期损耗(元)", "月初货值(元)", "进货(元)", "卖出(元)", "盘点(元)", "过期(元)", "退给供货商(元)", "期初和调整(元)",
-  "月末货值(元)", "进价未知的商品数", "进价未知的损耗笔数",
+  "月末货值(元)", "进价未知的商品数", "进价未知的损耗笔数", "换购(元)",
 ];
 
 const SH_TIME = new Intl.DateTimeFormat("en-CA", {
@@ -62,6 +65,7 @@ export interface ExportSummary {
   products: number;
   barcodes: number;
   entries: number;
+  redeems: number;
   months: string[];
 }
 
@@ -75,7 +79,7 @@ export async function writeStoreExport(db: Kysely<Database>, storeId: string, ou
     const store = await trx.selectFrom("stores").select(["id", "name", "is_demo"]).where("id", "=", storeId).executeTakeFirst();
     if (!store) throw new Error(`店 ${storeId} 不存在`);
     const zip = new ZipWriter(out, now);
-    const summary: ExportSummary = { products: 0, barcodes: 0, entries: 0, months: [] };
+    const summary: ExportSummary = { products: 0, barcodes: 0, entries: 0, redeems: 0, months: [] };
     const months = await monthsOf(trx, storeId, now);
     summary.months = months;
 
@@ -90,7 +94,9 @@ export async function writeStoreExport(db: Kysely<Database>, storeId: string, ou
         "  商品.csv  每个商品一行（含已停用的）。库存按基本单位计；货值 = 按移动加权平均算的库存成本。",
         "  条码.csv  每个条码一行（含已解绑的）。整件码的「每件数量」是一件里有几个基本单位。",
         "  流水.csv  全部流水，按记账顺序（序号）。撤销不删原行，而是多一行「冲销」行，金额和数量取反。",
-        "  月报.csv  每月一行，和 App 里「本月的账」同一套算法：卖了 = 当月卖出行实收之和（含冲销行）。",
+        "  换购.csv  全部换购（不带商品、不动库存的收入），按时间。撤销同样不删原行，多一行金额取反的「冲销」行。",
+        "  月报.csv  每月一行，和 App 里「本月的账」同一套算法：卖了 = 当月卖出行实收之和（含冲销行）+ 当月换购；",
+        "            赚了也含换购（换购成本算 0）；最后一列「换购」= 当月换购.csv 金额之和（含冲销行）。",
         "",
         "金额单位是元（两位小数）；时间是北京时间。以 ' 开头的文字是为了防止 Excel 把它当公式，' 本身不是内容。",
         "条码写成 =\"6901234567890\" 的样子，是为了让 Excel 当文字显示、不变成科学计数法；用别的程序读时去掉 =\" 和 \" 就是条码。",
@@ -177,6 +183,32 @@ export async function writeStoreExport(db: Kysely<Database>, storeId: string, ou
       }
     })());
 
+    // 按 (occurred_at, id) 翻页，走 redeems_occurred_idx；游标的时间用 Postgres 的文字写法原样传回去（微秒不丢，JS 的 Date 只到毫秒）
+    await zip.addFile("换购.csv", (async function* () {
+      yield BOM + row(REDEEM_HEADER);
+      let after: { at: string; id: string } | null = null;
+      for (;;) {
+        let q = trx
+          .selectFrom("redeems as e")
+          .leftJoin("devices as d", (j) => j.onRef("d.store_id", "=", "e.store_id").onRef("d.id", "=", "e.device_id"))
+          .select(["e.id", "e.reverses_id", "e.amount_fen", "d.label", "e.voided_at", OCCURRED_SH.as("occurred_sh"), sql<string>`e.occurred_at::text`.as("cursor_at")])
+          .where("e.store_id", "=", storeId);
+        if (after !== null) q = q.where(sql<boolean>`(e.occurred_at, e.id) > (${after.at}::timestamptz, ${after.id}::uuid)`);
+        const page = await q.orderBy("e.occurred_at").orderBy("e.id").limit(pageSize).execute();
+        let chunk = "";
+        for (const r of page) {
+          chunk += row([
+            plain(r.id), plain(r.occurred_sh), plain(r.reverses_id !== null), plain(r.reverses_id), fenToYuan(r.amount_fen), text(r.label), plain(shTime(r.voided_at)),
+          ]);
+        }
+        summary.redeems += page.length;
+        if (chunk) yield chunk;
+        if (page.length < pageSize) return;
+        const last = page[page.length - 1]!;
+        after = { at: last.cursor_at, id: last.id };
+      }
+    })());
+
     await zip.addFile("月报.csv", (async function* () {
       yield BOM + row(MONTH_HEADER);
       for (const m of months) {
@@ -186,6 +218,7 @@ export async function writeStoreExport(db: Kysely<Database>, storeId: string, ou
           plain(m), fenToYuan(r.sold_fen), fenToYuan(r.profit_fen), fenToYuan(r.discount_fen), fenToYuan(r.expire_loss_fen), fenToYuan(r.reconciliation.stock_value_start_fen),
           fenToYuan(recon("stock_in")), fenToYuan(recon("sale")), fenToYuan(recon("count")), fenToYuan(recon("expire_loss")), fenToYuan(recon("supplier_return")),
           fenToYuan(recon("opening_and_adjust")), fenToYuan(r.stock_value_end_fen), plain(r.cost_missing_count), plain(r.loss_cost_missing_count),
+          fenToYuan(r.redeem_fen),
         ]);
       }
     })());
@@ -195,9 +228,12 @@ export async function writeStoreExport(db: Kysely<Database>, storeId: string, ou
   });
 }
 
-/** 第一笔流水所在的月到「本月」与最后一笔流水所在的月中较晚的一个；没有流水就只有本月 */
+/** 第一笔流水或换购所在的月到「本月」与最后一笔所在的月中较晚的一个；都没有就只有本月 */
 async function monthsOf(trx: Q, storeId: string, now: Date): Promise<string[]> {
-  const r = await sql<{ lo: Date | null; hi: Date | null }>`SELECT MIN(occurred_at) AS lo, MAX(occurred_at) AS hi FROM entries WHERE store_id = ${storeId}`.execute(trx);
+  const r = await sql<{ lo: Date | null; hi: Date | null }>`SELECT MIN(lo) AS lo, MAX(hi) AS hi FROM (
+    SELECT MIN(occurred_at) AS lo, MAX(occurred_at) AS hi FROM entries WHERE store_id = ${storeId}
+    UNION ALL
+    SELECT MIN(occurred_at), MAX(occurred_at) FROM redeems WHERE store_id = ${storeId}) x`.execute(trx);
   const cur = monthOf(now);
   const lo = r.rows[0]?.lo ? monthOf(new Date(r.rows[0].lo)) : cur;
   const hiE = r.rows[0]?.hi ? monthOf(new Date(r.rows[0].hi)) : cur;
