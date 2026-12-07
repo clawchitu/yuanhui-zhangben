@@ -147,6 +147,65 @@
    },
    "expected": "invalid",
    "note": "换购 100,000,000 超上限"
+  },
+  {
+   "id": "lim-15",
+   "op_type": "reprice",
+   "fields": {
+    "pack_count": 1,
+    "unit_cost_fen": 0
+   },
+   "expected": "ok",
+   "note": "改进价改成 0 元：合法（赠品，§5.0、§14 H11）"
+  },
+  {
+   "id": "lim-16",
+   "op_type": "reprice",
+   "fields": {
+    "pack_count": 1,
+    "unit_cost_fen": 99999999
+   },
+   "expected": "ok",
+   "note": "改进价新单价恰好等于上限"
+  },
+  {
+   "id": "lim-17",
+   "op_type": "reprice",
+   "fields": {
+    "pack_count": 1,
+    "unit_cost_fen": 100000000
+   },
+   "expected": "invalid",
+   "note": "改进价新单价 100,000,000 超上限"
+  },
+  {
+   "id": "lim-18",
+   "op_type": "reprice",
+   "fields": {
+    "pack_count": 5,
+    "unit_cost_fen": 19999999
+   },
+   "expected": "ok",
+   "note": "目标行是 5 件的进货：5×19,999,999=99,999,995 ≤ 上限"
+  },
+  {
+   "id": "lim-19",
+   "op_type": "reprice",
+   "fields": {
+    "pack_count": 5,
+    "unit_cost_fen": 20000000
+   },
+   "expected": "invalid",
+   "note": "目标行是 5 件的进货：5×20,000,000=100,000,000 超进货总价上限"
+  },
+  {
+   "id": "lim-20",
+   "op_type": "reprice",
+   "fields": {
+    "unit_cost_fen": 99999999
+   },
+   "expected": "ok",
+   "note": "目标行是期初（没有件数）：只限新单价本身"
   }
  ]
 }

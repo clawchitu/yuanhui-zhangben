@@ -157,6 +157,16 @@
           "$ref": "#/$defs/payload_redeem"
         }
       }
+    },
+    {
+      "properties": {
+        "type": {
+          "const": "reprice"
+        },
+        "payload": {
+          "$ref": "#/$defs/payload_reprice"
+        }
+      }
     }
   ],
   "$defs": {
@@ -747,6 +757,35 @@
       },
       "description": "换购（H10）：不带商品、不动库存和货值的一笔收入，写一行 redeems（id = redeem_id）。redeem_id 已被占用 → rejected invalid 并留档。撤销用 void，target 带 redeem_id（§4.3）。向量见 vectors/limits.json"
     },
+    "payload_reprice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entry_id",
+        "target_entry_id",
+        "product_id",
+        "unit_cost_fen",
+        "base_ver"
+      ],
+      "properties": {
+        "entry_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "target_entry_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "product_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "unit_cost_fen": {
+          "$ref": "#/$defs/fen"
+        },
+        "base_ver": {
+          "$ref": "#/$defs/ver"
+        }
+      },
+      "description": "改进价（H11，§4.3、§5.2）：把这个商品最近一次带进价的进货 / 期初（target_entry_id）的单价改成 unit_cost_fen，口径同目标行（进货是每件 / 每箱的单价，期初是每个基本单位的进价；0 合法）。entry_id 是取代它的新行的 id。只能联网提交，base_ver 必带、服务器只比对它（§5.6）。服务器另外校验：目标行是进货时 件数 × unit_cost_fen ≤ 99,999,999；和原价相同、目标行不是最近一次等 → rejected invalid 并在结果里带 reason（openapi.yaml 的 OpResult.reason）。向量见 vectors/cost.json、vectors/limits.json"
+    },
     "op_type": {
       "enum": [
         "sale_batch",
@@ -761,7 +800,8 @@
         "count",
         "expiry_dispose",
         "lot_snooze",
-        "redeem"
+        "redeem",
+        "reprice"
       ]
     },
     "track_expiry": {

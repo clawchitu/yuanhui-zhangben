@@ -17,7 +17,8 @@ import { op, sync, syncOk, upsertFull } from "./helpers/sync.ts";
 type Any = any;
 const { cases } = JSON.parse(readFileSync(resolve(CONTRACTS_DIR, "vectors", "cost.json"), "utf8")) as { cases: Any[] };
 // S06 起盘点（count）也经同步写库：带当前 stock_ver 做 base_ver
-const SYNCABLE = new Set(["stock_in", "sale", "opening", "void", "count"]);
+// H11 起改进价（reprice）也经同步写库：目标是那一步的主流水，带当前 stock_ver
+const SYNCABLE = new Set(["stock_in", "sale", "opening", "void", "count", "reprice"]);
 const syncable = cases.filter((c) => c.steps.every((s: Any) => SYNCABLE.has(s.action.type)));
 
 let tdb: TestDb;
@@ -44,9 +45,10 @@ const setState = (storeId: string, pid: string, s: { q: number | bigint; v: numb
     .execute();
 
 describe("cost.json 经 /v1/sync 写库（①）", () => {
-  it("只含进货 / 卖出 / 期初 / 撤销 / 盘点的向量不少于 21 组，含 u ≠ c 的盘盈 cost-27", () => {
-    expect(syncable.length).toBeGreaterThanOrEqual(21);
+  it("只含进货 / 卖出 / 期初 / 撤销 / 盘点 / 改进价的向量不少于 37 组，含 u ≠ c 的盘盈 cost-27 和改进价的全部 16 组（cost-28–43）", () => {
+    expect(syncable.length).toBeGreaterThanOrEqual(37);
     expect(syncable.map((c) => c.id)).toContain("cost-27");
+    for (let i = 28; i <= 43; i++) expect(syncable.map((c) => c.id)).toContain(`cost-${i}`);
   });
   for (const c of syncable) {
     it(`${c.id}：${c.title}`, async () => {
@@ -73,11 +75,17 @@ describe("cost.json 经 /v1/sync 写库（①）", () => {
         } else if (a.type === "count") {
           const p = await product(shop.storeId, pid);
           o = op("count", { entry_id: eid, product_id: pid, counted_qty: a.counted_qty, base_qty: p.stock_qty, base_ver: Number(p.stock_ver) }, { at: AT });
+        } else if (a.type === "reprice") {
+          const ver = Number((await product(shop.storeId, pid)).stock_ver);
+          o = op("reprice", { entry_id: eid, target_entry_id: stepEntry[a.target_step]!, product_id: pid, unit_cost_fen: a.unit_cost_fen, base_ver: ver }, { at: AT });
         } else o = op("void", { target: { entry_id: stepEntry[a.target_step]! } }, { at: AT });
         if (s.expect.error !== undefined) {
           // 被拒的一步：拒 invalid 并留档，库里不变
           const before = await product(shop.storeId, pid);
-          expect(await send(o), `${c.id} 第 ${i} 步`).toEqual({ id: o.id, status: "rejected", code: s.expect.error });
+          // 改进价被拒时另带 reason（契约 OpResult.reason），向量只管拒不拒
+          const rejected = await send(o);
+          expect(rejected, `${c.id} 第 ${i} 步`).toMatchObject({ id: o.id, status: "rejected", code: s.expect.error });
+          expect(Object.keys(rejected).sort(), `${c.id} 第 ${i} 步`).toEqual(a.type === "reprice" ? ["code", "id", "reason", "status"] : ["code", "id", "status"]);
           expect(await tdb.kysely.selectFrom("entries").select("id").where("store_id", "=", shop.storeId).where("op_id", "=", o.id).execute()).toEqual([]);
           expect(await product(shop.storeId, pid), `${c.id} 第 ${i} 步之后商品不变`).toEqual(before);
           stepEntry.push(eid);
@@ -97,7 +105,8 @@ describe("cost.json 经 /v1/sync 写库（①）", () => {
           expect(g.cost_missing, `${at} cost_missing`).toBe(w.cost_missing);
           if ("unit_cost_fen" in w) expect(g.unit_cost_fen === null ? null : Number(g.unit_cost_fen), `${at} unit_cost_fen`).toBe(w.unit_cost_fen ?? null);
           if ("reverses_step" in w) {
-            const types = await tdb.kysely.selectFrom("entries").select(["id", "type"]).where("store_id", "=", shop.storeId).where("id", "in", stepRows[w.reverses_step]!).execute();
+            // 被冲的是那一步里同类型的原行（改进价那一步有新行和冲销行两条同类型的，要的是新行）
+            const types = await tdb.kysely.selectFrom("entries").select(["id", "type"]).where("store_id", "=", shop.storeId).where("id", "in", stepRows[w.reverses_step]!).where("reverses_entry_id", "is", null).orderBy("seq").execute();
             expect(g.reverses_entry_id, `${at} reverses`).toBe(types.find((x) => x.type === w.type)!.id);
           } else expect(g.reverses_entry_id, `${at} 不是冲销行`).toBeNull();
           if ("covers_steps" in w) {

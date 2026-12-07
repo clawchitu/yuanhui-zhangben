@@ -895,6 +895,14 @@ components:
         code:
           description: status=rejected 时必有。discarded = 暂存（held）的 op 被家用手机选「不要」（§3.3、§14 S02-3），之后重发返回的就是这个结果
           enum: [forbidden, stale, id_conflict, invalid, discarded]
+        reason:
+          description: |
+            只有改进价（reprice，H11）被拒 invalid 时带：为什么不能改，手机据此说大白话（§4.3）。别的 op、别的拒绝码都不带。
+            no_product 商品不存在；no_target 找不到这一行，或它不是这个商品带进价的进货 / 期初原行；target_voided 这一行已撤销（含已被改过一次价）；
+            not_latest 之后又进过货 / 登记过进价，只能改最近那一次；late_compensated 这次进货被迟到补偿过（§5.6 第 4 条）；
+            too_old 最初那次进货已超出 35 天；same_price 和原来一样；over_limit 件数 × 新单价超上限，或算出来的货值存不下；
+            id_taken entry_id（或服务器派生的行 id）已被占用。旧版 App 不发 reprice，收不到这个键。
+          enum: [no_product, no_target, target_voided, not_latest, late_compensated, too_old, same_price, over_limit, id_taken]
         remap:
           type: object
           minProperties: 1
@@ -924,6 +932,7 @@ components:
             00000000-0000-4000-8000-000000000203: 00000000-0000-4000-8000-000000000903
         - { id: 00000000-0000-4000-8000-000000000014, status: rejected, code: stale, current: { stock_qty: 8, stock_ver: 12 } }
         - { id: 00000000-0000-4000-8000-000000000001, status: applied, replayed: true }
+        - { id: 00000000-0000-4000-8000-000000000027, status: rejected, code: invalid, reason: not_latest }
     SyncResponse:
       type: object
       additionalProperties: false
@@ -1073,6 +1082,20 @@ components:
             late_before_count: { type: boolean }
             recovered: { type: boolean }
             qty_left_before: { type: integer }
+            reprice:
+              type: object
+              additionalProperties: false
+              required: [of, origin, old_unit_cost_fen, first_occurred_at]
+              description: |
+                改进价（H11，§3.3「改进价的记法」）产生的新行才有：类型同被取代的那一行（stock_in / opening），unit_cost_fen 是新单价。
+                修改记录 = 这一行的 device_id（谁）、occurred_at（何时）、old_unit_cost_fen → unit_cost_fen（从多少到多少）。只发给家用 / 审核。
+                旧版 App 不认识这个键，把这一行当成一笔普通的进货 / 期初。
+              properties:
+                of: { $ref: "#/components/schemas/Uuid", description: 被它取代的那一行（已带 voided_at） }
+                origin: { $ref: "#/components/schemas/Uuid", description: 最初那次进货 / 期初（改过几次都指向同一行） }
+                old_unit_cost_fen: { $ref: "#/components/schemas/Fen", description: 改之前的单价 }
+                first_occurred_at: { $ref: "#/components/schemas/DateTime", description: 最初那一行的 occurred_at（界面写「12月1日 进的货」用） }
+            reprice_fix: { type: boolean, description: 改进价的补记行（H11）：type = cost_fix，amount_fen = 0，cogs_fen = 补记额（可正可负），不挂任何卖出行 }
         rev: { $ref: "#/components/schemas/Rev" }
     SaleBatch:
       type: object

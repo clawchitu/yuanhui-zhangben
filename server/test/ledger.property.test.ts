@@ -52,7 +52,9 @@ type Gen =
   | { kind: "count"; dev: number; p: number; counted: number; base: "current" | number; atH: number }
   | { kind: "review"; dev: number; p: number; counted: number; cost: number; base: "current" | number; track: boolean | null; atH: number }
   | { kind: "dispose"; dev: number; p: number; lot: number; actual: number; action: "sold_out" | "discard" | "return"; hv: "current" | number; atH: number }
-  | { kind: "snooze"; dev: number; p: number; lot: number; actual: number; days: number; hv: "current" | number; atH: number };
+  | { kind: "snooze"; dev: number; p: number; lot: number; actual: number; days: number; hv: "current" | number; atH: number }
+  /** 改进价（H11）。target：null = 发送时库里这个商品最近一次带进价的进货 / 期初（像手机那样）；数字 = 之前生成的某个进货 / 期初 / 改价（多半不是最近一次 → invalid） */
+  | { kind: "reprice"; dev: number; p: number; unit: number; base: "current" | number; target: number | null; atH: number };
 
 const N_PRODUCTS = 3;
 /** 商品 0、1 管保质期（进货 / 期初生成批次），2 不管 */
@@ -155,6 +157,18 @@ const genArb: fc.Arbitrary<Gen> = fc.oneof(
       actual: fc.integer({ min: 0, max: 8 }),
       action: fc.constantFrom("sold_out" as const, "discard" as const, "discard" as const, "return" as const),
       hv: verArb,
+      atH: atArb,
+    }),
+  },
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      kind: fc.constant("reprice" as const),
+      dev: fc.constantFrom(0, 0, 0, 1, 1, 2),
+      p: fc.integer({ min: 0, max: N_PRODUCTS - 1 }),
+      unit: fc.integer({ min: 0, max: 900 }),
+      base: fc.oneof({ weight: 6, arbitrary: fc.constant("current" as const) }, { weight: 1, arbitrary: fc.integer({ min: 0, max: 6 }) }),
+      target: fc.oneof({ weight: 5, arbitrary: fc.constant(null) }, { weight: 1, arbitrary: fc.nat(40) }),
       atH: atArb,
     }),
   },
@@ -324,6 +338,21 @@ class Materializer {
         const lot = await this.lotOf(g.p, g.lot);
         const handle_ver = g.hv === "current" ? lot.handle_ver : g.hv;
         o = mkOp("expiry_dispose", { lot_id: lot.id, handle_ver, actual_qty: g.actual, action: g.action, entry_id: this.refs[i]!.entries[0]! }, { id: this.ids[i], at });
+        break;
+      }
+      case "reprice": {
+        let target: string | undefined;
+        if (g.target === null) {
+          const t = await tdb.kysely.selectFrom("entries").select("id").where("store_id", "=", this.w.storeId).where("product_id", "=", pid(g.p))
+            .where("type", "in", ["stock_in", "opening"]).where("reverses_entry_id", "is", null).where("voided_at", "is", null).where("unit_cost_fen", "is not", null)
+            .orderBy("seq", "desc").limit(1).executeTakeFirst();
+          target = t?.id;
+        } else {
+          const cands = this.gens.slice(0, i).flatMap((x, j) => (x.kind === "stock_in" || x.kind === "opening" || x.kind === "reprice" || x.kind === "review" ? [j] : []));
+          if (cands.length > 0) target = this.refs[cands[g.target % cands.length]!]!.entries[0]!;
+        }
+        const base_ver = g.base === "current" ? await this.stockVer(g.p) : g.base;
+        o = mkOp("reprice", { entry_id: this.refs[i]!.entries[0]!, target_entry_id: target ?? randomUUID(), product_id: pid(g.p), unit_cost_fen: g.unit, base_ver }, { id: this.ids[i], at });
         break;
       }
       case "snooze": {
@@ -499,7 +528,7 @@ async function assertLots(storeId: string) {
   const [lots, moves, entries, ops, reviewOps, upserts] = await Promise.all([
     k.selectFrom("stock_lots").selectAll().where("store_id", "=", storeId).execute(),
     k.selectFrom("lot_moves").selectAll().where("store_id", "=", storeId).execute(),
-    k.selectFrom("entries").select(["id", "op_id", "product_id", "type", "qty_delta", "reverses_entry_id", "voided_at"]).where("store_id", "=", storeId).execute(),
+    k.selectFrom("entries").select(["id", "op_id", "product_id", "type", "qty_delta", "reverses_entry_id", "voided_at", "flags"]).where("store_id", "=", storeId).execute(),
     k.selectFrom("ops").select(["type", "payload", "status"]).where("store_id", "=", storeId).where("type", "in", ["expiry_dispose", "lot_snooze"]).where("status", "=", "applied").execute(),
     k.selectFrom("ops").select("id").where("store_id", "=", storeId).where("type", "=", "product_review_complete").where("status", "=", "applied").execute(),
     k.selectFrom("ops").select("payload").where("store_id", "=", storeId).where("type", "=", "product_upsert").where("status", "=", "applied").execute(),
@@ -508,8 +537,16 @@ async function assertLots(storeId: string) {
   // 补进价的 opening：由 applied 的 product_review_complete 记下，且商品当初是完整登记的（quick 登记的才是待确认）
   const reviewOpIds = new Set(reviewOps.map((o) => o.id));
   const quick = new Set(upserts.map((o) => o.payload as { product_id: string; quick?: boolean }).filter((p) => p.quick).map((p) => p.product_id.toLowerCase()));
-  const isCostFill = (e: { type: string; op_id: string; product_id: string | null; reverses_entry_id: string | null }) =>
-    e.type === "opening" && e.reverses_entry_id === null && reviewOpIds.has(e.op_id) && e.product_id !== null && !quick.has(e.product_id);
+  // 改过进价的（H11）：新行顶替了补进价的那一行，lot_moves 跟着改指到新行，按最初那一行判
+  type LotEntry = (typeof entries)[number];
+  const originOf = (e: LotEntry): LotEntry => {
+    const o = (e.flags as { reprice?: { origin?: string } }).reprice?.origin;
+    return o === undefined ? e : (entry.get(o) ?? e);
+  };
+  const isCostFill = (x: LotEntry) => {
+    const e = originOf(x);
+    return x.type === "opening" && x.reverses_entry_id === null && e.type === "opening" && e.reverses_entry_id === null && reviewOpIds.has(e.op_id) && e.product_id !== null && !quick.has(e.product_id);
+  };
   const movedBy = new Map<string, number>();
   const addedBy = new Set<string>();
   for (const m of moves) {
@@ -578,8 +615,17 @@ async function pull(a: FastifyInstance, w: World) {
 /** 覆盖面统计：各类流水（含冲销行）出现了多少条，防止生成器退化 */
 const coverage = new Map<string, number>();
 async function tally(storeId: string) {
-  const es = await tdb.kysely.selectFrom("entries").select(["type", "reverses_entry_id", "cost_fix_entry_id", "flags"]).where("store_id", "=", storeId).execute();
+  const es = await tdb.kysely.selectFrom("entries").select(["id", "type", "reverses_entry_id", "cost_fix_entry_id", "flags", "voided_at"]).where("store_id", "=", storeId).execute();
+  const repriced = new Map(es.filter((e) => (e.flags as Record<string, unknown>).reprice !== undefined).map((e) => [e.id, e]));
+  for (const l of await tdb.kysely.selectFrom("stock_lots").select("source_entry_id").where("store_id", "=", storeId).execute()) {
+    if (repriced.has(l.source_entry_id)) coverage.set("改进价改指批次", (coverage.get("改进价改指批次") ?? 0) + 1);
+  }
   for (const e of es) {
+    const f = e.flags as { reprice?: { of: string; origin: string }; reprice_fix?: boolean };
+    if (f.reprice) coverage.set("改进价新行", (coverage.get("改进价新行") ?? 0) + 1);
+    if (f.reprice && f.reprice.of !== f.reprice.origin) coverage.set("改进价改了又改", (coverage.get("改进价改了又改") ?? 0) + 1);
+    if (f.reprice_fix) coverage.set("改进价补记", (coverage.get("改进价补记") ?? 0) + 1);
+    if (e.reverses_entry_id !== null && repriced.has(e.reverses_entry_id)) coverage.set("改进价新行冲销", (coverage.get("改进价新行冲销") ?? 0) + 1);
     const k = `${e.type}${e.reverses_entry_id === null ? "" : "冲销"}`;
     coverage.set(k, (coverage.get(k) ?? 0) + 1);
     if (e.cost_fix_entry_id !== null) coverage.set("被补记的卖出", (coverage.get("被补记的卖出") ?? 0) + 1);
@@ -702,7 +748,7 @@ describe("数据库层性质测试（I1–I8，§3.3）", () => {
       { numRuns: RUNS, examples: [[LOT_EXAMPLE], [LATE_EXAMPLE], [T6_EXAMPLE]] },
     );
     console.log(`性质测试：${runs} 组，op 第一次结果 applied ${applied} / 其余 ${rejected}；流水 ${JSON.stringify(Object.fromEntries(coverage))}`);
-    const must = ["sale冲销", "stock_in冲销", "opening冲销", "cost_fix", "cost_fix冲销", "cost_adjust", "count", "count冲销", "expire_loss", "expire_loss冲销", "supplier_return", "supplier_return冲销", "被补记的卖出", "时钟校正", "迟到补偿", "批次", "批次disposed", "批次voided", "批次处理后重开或推迟", "lot_moves", "盘盈加批次", "撤销迟到卖出加批次", "迟到进货补进价", "迟到进货补进价且库存为正", "迟到卖出", "迟到卖出（管保质期）", "count:applied", "count:stale", "product_review_complete:applied", "product_review_complete:stale", "补进价扣批次", "补进价建差额批次", "expiry_dispose:applied", "expiry_dispose:stale", "lot_snooze:applied", "lot_snooze:stale"];
+    const must = ["sale冲销", "stock_in冲销", "opening冲销", "cost_fix", "cost_fix冲销", "cost_adjust", "count", "count冲销", "expire_loss", "expire_loss冲销", "supplier_return", "supplier_return冲销", "被补记的卖出", "时钟校正", "迟到补偿", "批次", "批次disposed", "批次voided", "批次处理后重开或推迟", "lot_moves", "盘盈加批次", "撤销迟到卖出加批次", "迟到进货补进价", "迟到进货补进价且库存为正", "迟到卖出", "迟到卖出（管保质期）", "count:applied", "count:stale", "product_review_complete:applied", "product_review_complete:stale", "补进价扣批次", "补进价建差额批次", "reprice:applied", "reprice:stale", "reprice:invalid", "reprice:forbidden", "改进价新行", "改进价改了又改", "改进价补记", "改进价新行冲销", "改进价改指批次", "expiry_dispose:applied", "expiry_dispose:stale", "lot_snooze:applied", "lot_snooze:stale"];
     for (const k of must) expect(coverage.get(k) ?? 0, `生成器没有覆盖到 ${k}`).toBeGreaterThan(0);
     expect(runs).toBeGreaterThanOrEqual(RUNS);
     // 序列不能退化成全被拒：大部分 op 真的写进了库

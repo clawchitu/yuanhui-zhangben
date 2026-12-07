@@ -154,6 +154,8 @@ const PLAN_6_1: Record<string, string> = {
   "op:void": "AAAH",
   // H10 换购：同卖出
   "op:redeem": "AAAA",
+  // H11 改进价：同盘点
+  "op:reprice": "ADAH",
   "op:product_upsert[quick]": "AAAA",
   "op:product_upsert[full]": "ADAH",
   "op:product_edit": "ADAH",

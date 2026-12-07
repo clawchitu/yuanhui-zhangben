@@ -151,7 +151,8 @@ export type OpType =
   | "count"
   | "expiry_dispose"
   | "lot_snooze"
-  | "redeem";
+  | "redeem"
+  | "reprice";
 
 export interface OpsTable {
   id: string;

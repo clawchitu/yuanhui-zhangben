@@ -179,6 +179,7 @@ export async function insertStockIn(db: K, s: { storeId: string; deviceId: strin
 export async function assertDbLedger(db: K, storeId: string, pid: string, initial: CostState = { q: 0n, v: 0n, c: null, k: false }) {
   const es = await db.selectFrom("entries").selectAll().where("store_id", "=", storeId).where("product_id", "=", pid).orderBy("seq").execute();
   const idx = new Map(es.map((e, i) => [e.id, i]));
+  const flagsOf = (e: (typeof es)[number]) => (e.flags ?? {}) as { reprice?: { of: string; origin: string }; reprice_fix?: boolean };
   const rows: Row[] = es.map((e, i) => ({
     idx: i,
     type: e.type as EntryType,
@@ -193,6 +194,9 @@ export async function assertDbLedger(db: K, storeId: string, pid: string, initia
     covers: e.type === "cost_fix" && e.reverses_entry_id === null ? es.flatMap((x, j) => (x.cost_fix_entry_id === e.id ? [j] : [])) : null,
     voided: e.voided_at !== null,
     costFixBy: e.cost_fix_entry_id === null ? null : idx.get(e.cost_fix_entry_id)!,
+    // 改进价（H11）：新行的 flags.reprice、补记行的 flags.reprice_fix → assertLedger 的 assertReprice
+    ...(flagsOf(e).reprice ? { reprice: { of: idx.get(flagsOf(e).reprice!.of)!, origin: idx.get(flagsOf(e).reprice!.origin)! } } : {}),
+    ...(flagsOf(e).reprice_fix === true ? { repriceFix: true } : {}),
   }));
   const p = await db.selectFrom("products").selectAll().where("store_id", "=", storeId).where("id", "=", pid).executeTakeFirstOrThrow();
   const state = { q: BigInt(p.stock_qty), v: BigInt(p.stock_value_fen), c: p.last_cost_fen === null ? null : BigInt(p.last_cost_fen), k: p.cost_known };

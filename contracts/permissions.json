@@ -970,6 +970,30 @@
       "source": "§6.1"
     },
     {
+      "id": "op:reprice",
+      "kind": "op",
+      "op": "reprice",
+      "family": {
+        "decision": "allow"
+      },
+      "cashier": {
+        "decision": "deny"
+      },
+      "review": {
+        "decision": "allow"
+      },
+      "revoked": {
+        "decision": "held",
+        "conditions": [
+          "occurred_at_lte_revoked_at",
+          "within_revoke_window"
+        ],
+        "note": "不满足条件就 rejected；满足条件记 held，等家用确认（§4.5）"
+      },
+      "source": "§6.1、§14 H11",
+      "note": "改进价：同盘点。家用、审核（演示店内）能；收银员拒；被踢设备暂存等家用确认"
+    },
+    {
       "id": "op:expiry_dispose",
       "kind": "op",
       "op": "expiry_dispose",

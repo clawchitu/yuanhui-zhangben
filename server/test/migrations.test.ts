@@ -273,13 +273,20 @@ describe("迁移", () => {
 describe("0008 换购：在已有数据的库上迁移", () => {
   let t: TestDb;
   let old: string;
+  /** 只到 0008 为止的迁移目录：这一组只看 0008 这一步（之后的迁移各有自己的一组） */
+  let upTo8: string;
   beforeAll(async () => {
     t = await createTestDb({ migrate: false });
     old = mkdtempSync(join(tmpdir(), "yh-mig-"));
-    for (const f of listMigrations()) if (f.name < "0008") cpSync(join(MIGRATIONS_DIR, f.name), join(old, f.name));
+    upTo8 = mkdtempSync(join(tmpdir(), "yh-mig8-"));
+    for (const f of listMigrations()) {
+      if (f.name < "0008") cpSync(join(MIGRATIONS_DIR, f.name), join(old, f.name));
+      if (f.name < "0009") cpSync(join(MIGRATIONS_DIR, f.name), join(upTo8, f.name));
+    }
   });
   afterAll(async () => {
     rmSync(old, { recursive: true, force: true });
+    rmSync(upTo8, { recursive: true, force: true });
     await t.drop();
   });
 
@@ -326,10 +333,10 @@ describe("0008 换购：在已有数据的库上迁移", () => {
     expect(before.entries!.length).toBeGreaterThanOrEqual(4);
     expect(before.stock_lots!.length).toBeGreaterThanOrEqual(1);
 
-    expect(await migrate(t.pool)).toEqual(["0008_redeems.sql"]);
+    expect(await migrate(t.pool, upTo8)).toEqual(["0008_redeems.sql"]);
     expect(await dump()).toEqual(before);
-    expect(await migrate(t.pool)).toEqual([]);
-    expect(await migrate(t.pool)).toEqual([]);
+    expect(await migrate(t.pool, upTo8)).toEqual([]);
+    expect(await migrate(t.pool, upTo8)).toEqual([]);
     expect(await dump()).toEqual(before);
     const checks = await opsTypeChecks();
     expect(checks.map((c) => c.conname)).toEqual(["ops_type_check"]);
@@ -365,14 +372,14 @@ describe("0008 换购：在已有数据的库上迁移", () => {
         )).rows;
       const before = await checks();
       expect(before.map((c) => c.conname)).toEqual(["ops_type_check", "ops_type_extra"]);
-      await expect(migrate(t2.pool)).rejects.toThrow(/0008_redeems\.sql 失败.*应该正好一条/s);
+      await expect(migrate(t2.pool, upTo8)).rejects.toThrow(/0008_redeems\.sql 失败.*应该正好一条/s);
       expect(await checks()).toEqual(before);
       expect(before[0]!.def).not.toContain("redeem");
       expect((await t2.pool.query("SELECT to_regclass($1) AS r", [`${t2.schema}.redeems`])).rows[0].r).toBeNull();
       expect((await t2.pool.query("SELECT name FROM schema_migrations WHERE name LIKE '0008%'")).rows).toEqual([]);
       // 迁移锁放掉了、能重试：处理掉多余的约束后正常执行
       await t2.pool.query("ALTER TABLE ops DROP CONSTRAINT ops_type_extra");
-      expect(await migrate(t2.pool)).toEqual(["0008_redeems.sql"]);
+      expect(await migrate(t2.pool, upTo8)).toEqual(["0008_redeems.sql"]);
       expect((await checks()).map((c) => c.conname)).toEqual(["ops_type_check"]);
     } finally {
       await t2.drop();
@@ -411,5 +418,152 @@ describe("0008 换购：在已有数据的库上迁移", () => {
     await expect(
       t.pool.query("INSERT INTO redeems (id, store_id, op_id, amount_fen, device_id, occurred_at, rev) VALUES ($1, $2, $3, 5, $4, now(), 1)", [randomUUID(), other.storeId, opId, other.family.id]),
     ).rejects.toMatchObject({ code: "23503" });
+  });
+});
+
+// H11：0009 在有数据的库上执行。先只迁到 0008，用真实的同步写路径造一份账（含换购），再迁 0009。
+describe("0009 改进价：在已有数据的库上迁移", () => {
+  let t: TestDb;
+  let old: string;
+  beforeAll(async () => {
+    t = await createTestDb({ migrate: false });
+    old = mkdtempSync(join(tmpdir(), "yh-mig9-"));
+    for (const f of listMigrations()) if (f.name < "0009") cpSync(join(MIGRATIONS_DIR, f.name), join(old, f.name));
+  });
+  afterAll(async () => {
+    rmSync(old, { recursive: true, force: true });
+    await t.drop();
+  });
+
+  const TABLES = ["stores", "accounts", "devices", "pairing_tokens", "products", "product_barcodes", "product_aliases", "ops", "sale_batches", "entries", "redeems", "stock_lots", "lot_moves", "removed", "image_jobs"];
+  const dump = async (d: TestDb) => {
+    const out: Record<string, unknown[]> = {};
+    for (const name of TABLES) out[name] = (await d.pool.query(`SELECT to_jsonb(x) AS j FROM ${name} x ORDER BY to_jsonb(x)::text`)).rows.map((r) => r.j);
+    return out;
+  };
+  /** 这个 schema 的全部约束、索引、列（名字和定义） */
+  const structure = async (d: TestDb) => ({
+    constraints: (await d.pool.query<{ t: string; n: string; def: string }>(
+      `SELECT k.relname AS t, c.conname AS n, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_class k ON k.oid = c.conrelid JOIN pg_namespace ns ON ns.oid = k.relnamespace
+        WHERE ns.nspname = $1 ORDER BY 1, 2`,
+      [d.schema],
+    )).rows,
+    indexes: (await d.pool.query("SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = $1 ORDER BY 1, 2", [d.schema])).rows,
+    columns: (await d.pool.query("SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 ORDER BY 1, 2", [d.schema])).rows,
+  });
+  const opsTypeChecks = async (d: TestDb) => (await structure(d)).constraints.filter((c) => c.t === "ops" && c.def.includes("type = ANY"));
+
+  it("迁移前造的老数据（每种 op 含换购、流水、批次、撤销、被拒的留档）逐行不变；只执行 0009；第二、三次没有新的迁移；之后能改进价，乱写的 type 仍被 CHECK 拒", async () => {
+    expect(await migrate(t.pool, old)).toEqual(listMigrations().filter((f) => f.name < "0009").map((f) => f.name));
+    expect((await opsTypeChecks(t)).map((c) => c.n)).toEqual(["ops_type_check"]);
+    const shop = await makeFastShop(t.kysely);
+    const app = makeApp(t);
+    const u = upsertFull({ extra: { track_expiry: true } });
+    const pid = u.payload.product_id as string;
+    const [entry, batch, stockEntry, rid] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const ops = [
+      u,
+      op("product_edit", { product_id: pid, price_fen: 350 }),
+      op("barcode_link", { barcode: "16900000000019", product_id: pid, pack_qty: 24, unit_name: "箱" }),
+      op("barcode_unlink", { barcode: "16900000000019", product_id: pid }),
+      op("opening", { entry_id: randomUUID(), product_id: pid, counted_qty: 10, unit_cost_fen: 100 }),
+      op("stock_in", { entry_id: stockEntry, product_id: pid, barcode: "6900000000001", pack_qty: 1, pack_count: 5, unit_cost_fen: 120, expiry_date: "2027-03-01" }),
+      op("sale_batch", { batch_id: batch, paid_total_fen: 700, lines: [{ entry_id: entry, product_id: pid, barcode: "6900000000001", name: "x", unit_name: "个", pack_qty: 1, pack_count: 2, unit_price_fen: 350 }] }),
+      op("redeem", { redeem_id: rid, amount_fen: 800 }),
+      op("void", { target: { redeem_id: rid } }),
+      op("count", { entry_id: randomUUID(), product_id: pid, counted_qty: 1, base_qty: 0, base_ver: 0 }), // 版本过时：rejected stale 留档
+      op("product_review_complete", { entry_id: randomUUID(), product_id: pid, unit_cost_fen: 100, counted_qty: 1, base_ver: 0 }),
+      op("expiry_dispose", { lot_id: randomUUID(), handle_ver: 0, actual_qty: 1, action: "discard", entry_id: randomUUID() }),
+      op("lot_snooze", { lot_id: randomUUID(), handle_ver: 0, actual_qty: 1, days: 3 }),
+    ];
+    const r = await syncOk(app, shop.family.token, { epoch: shop.epoch, ops, pull: false });
+    expect(r.results.map((x: { status: string }) => x.status).slice(0, 9)).toEqual(Array(9).fill("applied"));
+    const before = await dump(t);
+    expect(new Set((before.ops as Array<{ type: string }>).map((o) => o.type)).size).toBe(13);
+    expect(before.entries!.length).toBeGreaterThanOrEqual(3);
+    expect(before.redeems!.length).toBe(2);
+    const shape = await structure(t);
+
+    expect(await migrate(t.pool)).toEqual(["0009_reprice.sql"]);
+    expect(await dump(t)).toEqual(before);
+    expect(await migrate(t.pool)).toEqual([]);
+    expect(await migrate(t.pool)).toEqual([]);
+    expect(await dump(t)).toEqual(before);
+    // 结构上只换了 ops_type_check 这一条的定义：别的约束、索引、列一个字不变
+    const after = await structure(t);
+    const notType = (c: { t: string; n: string }) => !(c.t === "ops" && c.n === "ops_type_check");
+    expect(after.constraints.filter(notType)).toEqual(shape.constraints.filter(notType));
+    expect([after.indexes, after.columns]).toEqual([shape.indexes, shape.columns]);
+    const checks = await opsTypeChecks(t);
+    expect(checks.map((c) => c.n)).toEqual(["ops_type_check"]);
+    expect(checks[0]!.def).toContain("'reprice'");
+    expect(await checkValues(t, "ops", "type")).toEqual([...(shape.constraints.find((c) => c.t === "ops" && c.n === "ops_type_check")!.def.matchAll(/'([^']+)'::text/g))].map((m) => m[1]).concat("reprice").sort());
+
+    // 迁移后：迁移前记的那次进货能改进价（新行、冲销行、调整、补记都记上），老数据还能撤销；ops.type 乱写仍被拒
+    const ver = Number((await t.kysely.selectFrom("products").select("stock_ver").where("store_id", "=", shop.storeId).where("id", "=", pid).executeTakeFirstOrThrow()).stock_ver);
+    const fixed = randomUUID();
+    const done = await syncOk(app, shop.family.token, {
+      epoch: shop.epoch,
+      ops: [op("reprice", { entry_id: fixed, target_entry_id: stockEntry, product_id: pid, unit_cost_fen: 150, base_ver: ver }), op("void", { target: { batch_id: batch } })],
+    });
+    expect(done.results.map((x: { status: string }) => x.status)).toEqual(["applied", "applied"]);
+    const rows = await t.kysely.selectFrom("entries").select(["id", "type", "reverses_entry_id"]).where("store_id", "=", shop.storeId).where("op_id", "=", done.results[0].id).orderBy("seq").execute();
+    expect(rows.map((x) => [x.type, x.reverses_entry_id])).toEqual([["stock_in", null], ["stock_in", stockEntry], ["cost_adjust", null], ["cost_fix", null]]);
+    expect(rows[0]!.id).toBe(fixed);
+    await app.close();
+    await expect(
+      t.pool.query(
+        "INSERT INTO ops (id, store_id, device_id, type, payload, payload_hash, occurred_at, status, result) VALUES ($1, $2, $3, 'bogus', '{}', 'x', now(), 'applied', '{}')",
+        [randomUUID(), shop.storeId, shop.family.id],
+      ),
+    ).rejects.toMatchObject({ code: "23514", constraint: "ops_type_check" });
+  });
+
+  it("失败路径：ops 上有第二条含 type = ANY 的 CHECK（认不出该换哪条）→ 0009 报错、整个迁移回滚：原 ops_type_check 原样还在（不含 reprice）、数据不变、schema_migrations 没有这一行；去掉多余的那条后能迁", async () => {
+    const t2 = await createTestDb({ migrate: false });
+    try {
+      await migrate(t2.pool, old);
+      const shop = await makeFastShop(t2.kysely);
+      const app = makeApp(t2);
+      const u = upsertFull();
+      await syncOk(app, shop.family.token, { epoch: shop.epoch, ops: [u, op("stock_in", { entry_id: randomUUID(), product_id: u.payload.product_id, barcode: "6900000000001", pack_qty: 1, pack_count: 5, unit_cost_fen: 120 })], pull: false });
+      await app.close();
+      await t2.pool.query("ALTER TABLE ops ADD CONSTRAINT ops_type_extra CHECK (type IN ('sale_batch', 'void', 'product_upsert', 'product_edit', 'barcode_link', 'barcode_unlink', 'stock_in', 'opening', 'product_review_complete', 'count', 'expiry_dispose', 'lot_snooze', 'redeem'))");
+      const before = { checks: await opsTypeChecks(t2), data: await dump(t2) };
+      expect(before.checks.map((c) => c.n)).toEqual(["ops_type_check", "ops_type_extra"]);
+      await expect(migrate(t2.pool)).rejects.toThrow(/0009_reprice\.sql 失败.*应该正好一条/s);
+      expect(await opsTypeChecks(t2)).toEqual(before.checks);
+      expect(before.checks[0]!.def).not.toContain("reprice");
+      expect(await dump(t2)).toEqual(before.data);
+      expect((await t2.pool.query("SELECT name FROM schema_migrations WHERE name LIKE '0009%'")).rows).toEqual([]);
+      // 迁移锁放掉了、能重试：处理掉多余的约束后正常执行
+      await t2.pool.query("ALTER TABLE ops DROP CONSTRAINT ops_type_extra");
+      expect(await migrate(t2.pool)).toEqual(["0009_reprice.sql"]);
+      expect((await opsTypeChecks(t2)).map((c) => [c.n, c.def.includes("'reprice'")])).toEqual([["ops_type_check", true]]);
+      expect(await dump(t2)).toEqual(before.data);
+    } finally {
+      await t2.drop();
+    }
+  });
+
+  it("0009 之前的库不收 type = 'reprice' 的 op（CHECK 拒），之后收；entries.type 的枚举没有动（改进价不加流水类型）", async () => {
+    const t3 = await createTestDb({ migrate: false });
+    try {
+      await migrate(t3.pool, old);
+      const shop = await makeFastShop(t3.kysely);
+      const insert = () =>
+        t3.pool.query(
+          "INSERT INTO ops (id, store_id, device_id, type, payload, payload_hash, occurred_at, status, result) VALUES ($1, $2, $3, 'reprice', '{}', 'x', now(), 'applied', '{}')",
+          [randomUUID(), shop.storeId, shop.family.id],
+        );
+      await expect(insert()).rejects.toMatchObject({ code: "23514", constraint: "ops_type_check" });
+      const entryTypes = await checkValues(t3, "entries", "type");
+      expect(await migrate(t3.pool)).toEqual(["0009_reprice.sql"]);
+      await insert();
+      expect(await checkValues(t3, "entries", "type")).toEqual(entryTypes);
+      expect(entryTypes).toEqual(["cost_adjust", "cost_fix", "count", "expire_loss", "opening", "sale", "stock_in", "supplier_return"]);
+    } finally {
+      await t3.drop();
+    }
   });
 });

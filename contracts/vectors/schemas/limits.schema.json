@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "limits.schema.json",
-  "title": "schema 表达不了的乘积上限（§5.0），服务器应用 op 时校验；另有换购金额的上下限（H10，手机和服务器同一组）",
+  "title": "schema 表达不了的乘积上限（§5.0），服务器应用 op 时校验；另有换购金额的上下限（H10，手机和服务器同一组）；改进价的新单价上下限（H11）",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -37,7 +37,8 @@
             "enum": [
               "stock_in",
               "sale_line",
-              "redeem"
+              "redeem",
+              "reprice"
             ]
           },
           "note": {
@@ -131,6 +132,30 @@
                     "amount_fen"
                   ],
                   "maxProperties": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op_type": {
+                  "const": "reprice"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "fields": {
+                  "type": "object",
+                  "required": [
+                    "unit_cost_fen"
+                  ],
+                  "properties": {
+                    "pack_qty": false,
+                    "unit_price_fen": false,
+                    "amount_fen": false
+                  }
                 }
               }
             }
