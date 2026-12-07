@@ -111,6 +111,42 @@
    },
    "expected": "invalid",
    "note": "进货 0 件：这批单位成本 roundDiv(T, 0) 无定义，拒 invalid 并留档（§14 S05-3）；卖出行 0 件不拒"
+  },
+  {
+   "id": "lim-11",
+   "op_type": "redeem",
+   "fields": {
+    "amount_fen": 0
+   },
+   "expected": "invalid",
+   "note": "换购 0 元：拒 invalid（§5.0、§14 H10）"
+  },
+  {
+   "id": "lim-12",
+   "op_type": "redeem",
+   "fields": {
+    "amount_fen": 1
+   },
+   "expected": "ok",
+   "note": "换购最小 1 分"
+  },
+  {
+   "id": "lim-13",
+   "op_type": "redeem",
+   "fields": {
+    "amount_fen": 99999999
+   },
+   "expected": "ok",
+   "note": "换购恰好等于上限 99,999,999"
+  },
+  {
+   "id": "lim-14",
+   "op_type": "redeem",
+   "fields": {
+    "amount_fen": 100000000
+   },
+   "expected": "invalid",
+   "note": "换购 100,000,000 超上限"
   }
  ]
 }

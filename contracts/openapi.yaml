@@ -935,7 +935,7 @@ components:
         changes:
           type: object
           additionalProperties: false
-          required: [products, barcodes, removed, entries, batches, lots]
+          required: [products, barcodes, removed, entries, batches, lots, redeems]
           description: 被踢设备、pull=false 时各数组为空
           properties:
             products: { type: array, items: { $ref: "#/components/schemas/Product" } }
@@ -944,6 +944,7 @@ components:
             entries: { type: array, items: { $ref: "#/components/schemas/Entry" } }
             batches: { type: array, items: { $ref: "#/components/schemas/SaleBatch" } }
             lots: { type: array, items: { $ref: "#/components/schemas/StockLot" }, description: 收银员不下发（数组为空） }
+            redeems: { type: array, items: { $ref: "#/components/schemas/Redeem" }, description: 换购（H10）。ledger 流，和 entries 共用 rev 与游标；不认识这个键的旧版 App 直接忽略 }
         cursors: { $ref: "#/components/schemas/Cursors" }
         has_more:
           type: object
@@ -1080,6 +1081,32 @@ components:
         paid_total_fen: { $ref: "#/components/schemas/Fen", description: 撤销单行后不改，报表按行求和 }
         occurred_at: { $ref: "#/components/schemas/DateTime" }
         received_at: { $ref: "#/components/schemas/DateTime" }
+        rev: { $ref: "#/components/schemas/Rev" }
+    Redeem:
+      type: object
+      additionalProperties: false
+      required: [id, op_id, reverses_id, amount_fen, device_id, occurred_at, received_at, voided_at, flags, rev]
+      description: |
+        换购（H10，§3.3 redeems）：不带商品、不动库存和货值的一笔收入。ledger 流，时间窗同流水：家用最近 35 天全店，收银员只有本机最近 2 天的。
+        行里没有成本字段，两种角色同形。原行 amount_fen > 0、reverses_id 为 null；冲销行 amount_fen < 0、reverses_id 指向原行、
+        occurred_at = 撤销时间，只用于报表求和（§3.3）。
+      properties:
+        id: { $ref: "#/components/schemas/Uuid", description: 原行是 op 的 redeem_id；冲销行由服务器生成 }
+        op_id: { $ref: "#/components/schemas/Uuid" }
+        reverses_id: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }] }
+        amount_fen: { type: integer, minimum: -99999999, maximum: 99999999 }
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        device_label: { type: string }
+        occurred_at: { $ref: "#/components/schemas/DateTime" }
+        received_at: { $ref: "#/components/schemas/DateTime" }
+        voided_at: { oneOf: [{ $ref: "#/components/schemas/DateTime" }, { type: "null" }] }
+        flags:
+          type: object
+          additionalProperties: false
+          properties:
+            clock_adjusted: { type: boolean }
+            late_from_revoked: { type: boolean }
+            recovered: { type: boolean }
         rev: { $ref: "#/components/schemas/Rev" }
     StockLot:
       type: object

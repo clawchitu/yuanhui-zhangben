@@ -15,8 +15,8 @@
     "not_applicable": "这个身份不会调用（计划写「—」）"
   },
   "conditions": {
-    "own_device_sale": "被撤销的卖出是本设备记的",
-    "sale_day_eq_server_receive_day": "被撤销的卖出的 occurred_at（上海时区）日期 = 服务器收到这次撤销的日期",
+    "own_device_sale": "被撤销的卖出（或换购）是本设备记的",
+    "sale_day_eq_server_receive_day": "被撤销的卖出（或换购）的 occurred_at（上海时区）日期 = 服务器收到这次撤销的日期",
     "quick_only": "product_upsert 必须 quick=true，只带名称和卖价，带了别的字段就拒",
     "occurred_at_lte_revoked_at": "op.occurred_at <= devices.revoked_at",
     "within_revoke_window": "服务器收到时距 revoked_at 不超过 30 天（§4.5 补传窗口）",
@@ -708,7 +708,7 @@
           "own_device_sale",
           "sale_day_eq_server_receive_day"
         ],
-        "note": "按批撤销时批内每一行都要满足"
+        "note": "按批撤销时批内每一行都要满足；撤换购（target.redeem_id）同卖出：本机记的、当天的"
       },
       "review": {
         "decision": "allow"
@@ -722,7 +722,31 @@
         "note": "不满足条件就 rejected；满足条件记 held，等家用确认（§4.5）"
       },
       "source": "§6.1、§4.3",
-      "note": "收银员的日期判断用上海时区，按服务器收到撤销的时间，不信手机"
+      "note": "收银员的日期判断用上海时区，按服务器收到撤销的时间，不信手机。target 是换购（redeem_id，H10）时两个条件里的「卖出」指那笔换购"
+    },
+    {
+      "id": "op:redeem",
+      "kind": "op",
+      "op": "redeem",
+      "family": {
+        "decision": "allow"
+      },
+      "cashier": {
+        "decision": "allow"
+      },
+      "review": {
+        "decision": "allow"
+      },
+      "revoked": {
+        "decision": "allow",
+        "conditions": [
+          "occurred_at_lte_revoked_at",
+          "within_revoke_window"
+        ],
+        "note": "直接入账，打 flags.late_from_revoked；不满足条件就 rejected"
+      },
+      "source": "§6.1、§4.5、§14 H10",
+      "note": "换购：同卖出。不带商品、不动库存"
     },
     {
       "id": "op:product_upsert[quick]",

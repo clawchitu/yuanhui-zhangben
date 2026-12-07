@@ -424,3 +424,23 @@ public struct LotSnoozePayload: OpPayload, Hashable {
         return b.value
     }
 }
+
+// MARK: redeem
+
+/// 换购（H10，§4.3）：不带商品、不动库存的一笔收入。金额 1…99,999,999 分（0 元不能记，§5.0）。
+public struct RedeemPayload: OpPayload, Hashable {
+    public static let opType = OpType.redeem
+    public let redeemId: UUID
+    public let amountFen: Fen
+
+    public init(redeemId: UUID, amountFen: Fen) throws {
+        guard (1...Limits.maxFen).contains(amountFen.raw) else { throw invalid("换购金额超出 1…\(Limits.maxFen)") }
+        self.redeemId = redeemId; self.amountFen = amountFen
+    }
+
+    public var json: JSONValue {
+        var b = JSONObjectBuilder()
+        b.put("redeem_id", redeemId); b.put("amount_fen", amountFen)
+        return b.value
+    }
+}

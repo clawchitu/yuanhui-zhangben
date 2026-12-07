@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "limits.schema.json",
-  "title": "schema 表达不了的乘积上限（§5.0），服务器应用 op 时校验",
+  "title": "schema 表达不了的乘积上限（§5.0），服务器应用 op 时校验；另有换购金额的上下限（H10，手机和服务器同一组）",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -36,7 +36,8 @@
           "op_type": {
             "enum": [
               "stock_in",
-              "sale_line"
+              "sale_line",
+              "redeem"
             ]
           },
           "note": {
@@ -52,10 +53,6 @@
           "fields": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "pack_qty",
-              "pack_count"
-            ],
             "properties": {
               "pack_qty": {
                 "type": "integer"
@@ -68,37 +65,77 @@
               },
               "unit_price_fen": {
                 "type": "integer"
+              },
+              "amount_fen": {
+                "type": "integer"
               }
             }
           }
         },
-        "if": {
-          "properties": {
-            "op_type": {
-              "const": "stock_in"
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "op_type": {
+                  "const": "stock_in"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "fields": {
+                  "type": "object",
+                  "required": [
+                    "pack_qty",
+                    "pack_count",
+                    "unit_cost_fen"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op_type": {
+                  "const": "sale_line"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "fields": {
+                  "type": "object",
+                  "required": [
+                    "pack_qty",
+                    "pack_count",
+                    "unit_price_fen"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op_type": {
+                  "const": "redeem"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "fields": {
+                  "type": "object",
+                  "required": [
+                    "amount_fen"
+                  ],
+                  "maxProperties": 1
+                }
+              }
             }
           }
-        },
-        "then": {
-          "properties": {
-            "fields": {
-              "required": [
-                "unit_cost_fen"
-              ],
-              "type": "object"
-            }
-          }
-        },
-        "else": {
-          "properties": {
-            "fields": {
-              "required": [
-                "unit_price_fen"
-              ],
-              "type": "object"
-            }
-          }
-        }
+        ]
       }
     }
   }
