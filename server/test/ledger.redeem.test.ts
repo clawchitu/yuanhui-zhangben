@@ -504,6 +504,35 @@ describe("串店（§6.1、12.3 第 3 条）", () => {
   });
 });
 
+describe("并发（店铺锁串行化）", () => {
+  it("两台设备同时撤同一笔换购：都 applied、只有一条冲销行；同时用同一个 redeem_id 记：一条 applied、一条 invalid、只有一条原行；没有 500", async () => {
+    const { shop, app, boss, log } = await setup();
+    const phone = await pair(app, boss.token, "family", "儿子");
+    const push = (token: string, o: Op) => sync(app, token, { epoch: shop.epoch, ops: [o], pull: false });
+    for (let round = 0; round < 5; round++) {
+      const r = redeemOp(800 + round);
+      expect((await push(boss.token, r)).status).toBe(200);
+      const [v1, v2] = [voidRedeem(rid(r)), voidRedeem(rid(r))];
+      const voids = await Promise.all([push(boss.token, v1), push(phone.token, v2)]);
+      expect(voids.map((x) => [x.status, x.body.results?.[0]?.status])).toEqual([[200, "applied"], [200, "applied"]]);
+      const rows = (await redeemsOf(shop.storeId)).filter((x) => x.id === rid(r) || x.reverses_id === rid(r));
+      expect(rows.map((x) => Number(x.amount_fen)).sort((a, b) => a - b)).toEqual([-(800 + round), 800 + round]);
+      expect(rows.find((x) => x.id === rid(r))!.voided_at).not.toBeNull();
+
+      const sameId = randomUUID();
+      const [a, b] = [redeemOp(100, { redeemId: sameId }), redeemOp(200, { redeemId: sameId })];
+      const both = await Promise.all([push(boss.token, a), push(phone.token, b)]);
+      expect(both.map((x) => x.status)).toEqual([200, 200]);
+      expect(both.map((x) => x.body.results[0].status).sort()).toEqual(["applied", "rejected"]);
+      expect(both.map((x) => x.body.results[0].code).filter(Boolean)).toEqual(["invalid"]);
+      const winner = both[0]!.body.results[0].status === "applied" ? 100 : 200;
+      expect((await redeemsOf(shop.storeId)).filter((x) => x.id === sameId).map((x) => Number(x.amount_fen))).toEqual([winner]);
+    }
+    expect(log.lines).toEqual([]);
+    await app.close();
+  });
+});
+
 describe("清除（demo/wipe.ts，注销到期清除和演示重置共用）", () => {
   it("wipeStoreData 把换购（含自引用的冲销行）删干净、不被外键挡住；别的店的换购不动", async () => {
     const a = await setup();

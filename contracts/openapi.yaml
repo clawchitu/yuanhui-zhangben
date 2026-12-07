@@ -1090,6 +1090,8 @@ components:
         换购（H10，§3.3 redeems）：不带商品、不动库存和货值的一笔收入。ledger 流，时间窗同流水：家用最近 35 天全店，收银员只有本机最近 2 天的。
         行里没有成本字段，两种角色同形。原行 amount_fen > 0、reverses_id 为 null；冲销行 amount_fen < 0、reverses_id 指向原行、
         occurred_at = 撤销时间，只用于报表求和（§3.3）。
+        收银员收不到别的手机撤销产生的冲销行（冲销行记在撤销的那台上），只收到原行的 voided_at；
+        所以手机上的合计按「未撤销的原行」（reverses_id 为 null 且 voided_at 为 null）算，不要按 Σ amount_fen 算。
       properties:
         id: { $ref: "#/components/schemas/Uuid", description: 原行是 op 的 redeem_id；冲销行由服务器生成 }
         op_id: { $ref: "#/components/schemas/Uuid" }

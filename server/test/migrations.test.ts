@@ -352,6 +352,33 @@ describe("0008 换购：在已有数据的库上迁移", () => {
     ).rejects.toMatchObject({ code: "23514", constraint: "ops_type_check" });
   });
 
+  it("失败路径：ops 上有第二条含 type = ANY 的 CHECK（认不出该换哪条）→ 0008 报错、整个迁移回滚：原 ops_type_check 还在、没有 redeems 表、schema_migrations 没有这一行；去掉多余的那条后能迁", async () => {
+    const t2 = await createTestDb({ migrate: false });
+    try {
+      await migrate(t2.pool, old);
+      await t2.pool.query("ALTER TABLE ops ADD CONSTRAINT ops_type_extra CHECK (type IN ('sale_batch', 'void', 'product_upsert', 'product_edit', 'barcode_link', 'barcode_unlink', 'stock_in', 'opening', 'product_review_complete', 'count', 'expiry_dispose', 'lot_snooze'))");
+      const checks = async () =>
+        (await t2.pool.query<{ conname: string; def: string }>(
+          `SELECT c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_class k ON k.oid = c.conrelid JOIN pg_namespace n ON n.oid = k.relnamespace
+            WHERE n.nspname = $1 AND k.relname = 'ops' AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%type = ANY%' ORDER BY c.conname`,
+          [t2.schema],
+        )).rows;
+      const before = await checks();
+      expect(before.map((c) => c.conname)).toEqual(["ops_type_check", "ops_type_extra"]);
+      await expect(migrate(t2.pool)).rejects.toThrow(/0008_redeems\.sql 失败.*应该正好一条/s);
+      expect(await checks()).toEqual(before);
+      expect(before[0]!.def).not.toContain("redeem");
+      expect((await t2.pool.query("SELECT to_regclass($1) AS r", [`${t2.schema}.redeems`])).rows[0].r).toBeNull();
+      expect((await t2.pool.query("SELECT name FROM schema_migrations WHERE name LIKE '0008%'")).rows).toEqual([]);
+      // 迁移锁放掉了、能重试：处理掉多余的约束后正常执行
+      await t2.pool.query("ALTER TABLE ops DROP CONSTRAINT ops_type_extra");
+      expect(await migrate(t2.pool)).toEqual(["0008_redeems.sql"]);
+      expect((await checks()).map((c) => c.conname)).toEqual(["ops_type_check"]);
+    } finally {
+      await t2.drop();
+    }
+  });
+
   it("redeems 的约束：原行金额必须为正、冲销行必须为负且指向原行；一行最多冲销一次；冲销行不能再被撤销；rev 店内唯一；金额不超过上限", async () => {
     const shop = await makeFastShop(t.kysely);
     const opId = randomUUID();
