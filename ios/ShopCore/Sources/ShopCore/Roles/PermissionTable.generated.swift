@@ -262,6 +262,12 @@ extension PermissionTable {
             .review: PermissionCell(.allow, conditions: []),
             .revoked: PermissionCell(.held, conditions: ["occurred_at_lte_revoked_at", "within_revoke_window"])
         ]),
+        PermissionRule(id: "op:reprice", kind: "op", cells: [
+            .family: PermissionCell(.allow, conditions: []),
+            .cashier: PermissionCell(.deny, conditions: []),
+            .review: PermissionCell(.allow, conditions: []),
+            .revoked: PermissionCell(.held, conditions: ["occurred_at_lte_revoked_at", "within_revoke_window"])
+        ]),
         PermissionRule(id: "op:expiry_dispose", kind: "op", cells: [
             .family: PermissionCell(.allow, conditions: []),
             .cashier: PermissionCell(.deny, conditions: []),

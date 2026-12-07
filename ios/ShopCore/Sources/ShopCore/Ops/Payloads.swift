@@ -446,3 +446,32 @@ public struct RedeemPayload: OpPayload, Hashable {
         return b.value
     }
 }
+
+// MARK: reprice
+
+/// 改进价（H11，§4.3、§5.2）：把这个商品最近一次带进价的进货 / 期初（`targetEntryId`）的单价改成 `unitCostFen`，
+/// 口径同目标行（进货是每件 / 每箱的单价，期初是每个基本单位的进价；0 合法）。`entryId` 是取代它的新行的 id。
+/// 只能联网提交，`baseVer` 必带。`targetPackCount`：目标行是进货时给它的件数，在本地先拦「件数 × 新单价」超上限（服务器照样会查）；不进 JSON。
+public struct RepricePayload: OpPayload, Hashable {
+    public static let opType = OpType.reprice
+    public let entryId: UUID
+    public let targetEntryId: UUID
+    public let productId: UUID
+    public let unitCostFen: Fen
+    public let baseVer: Int64
+
+    public init(entryId: UUID, targetEntryId: UUID, productId: UUID, unitCostFen: Fen, baseVer: Int64, targetPackCount: Int64? = nil) throws {
+        try Limits.checkFen(unitCostFen.raw, "进价")
+        if let n = targetPackCount { try Limits.lineAmount(unitFen: unitCostFen.raw, packCount: n) }
+        guard baseVer >= 0 else { throw invalid("版本号不能为负") }
+        self.entryId = entryId; self.targetEntryId = targetEntryId; self.productId = productId
+        self.unitCostFen = unitCostFen; self.baseVer = baseVer
+    }
+
+    public var json: JSONValue {
+        var b = JSONObjectBuilder()
+        b.put("entry_id", entryId); b.put("target_entry_id", targetEntryId); b.put("product_id", productId)
+        b.put("unit_cost_fen", unitCostFen); b.put("base_ver", baseVer)
+        return b.value
+    }
+}

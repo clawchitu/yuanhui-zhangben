@@ -16,9 +16,12 @@ public enum OpType: String, Hashable, Sendable, CaseIterable {
     case lotSnooze = "lot_snooze"
     /// 换购（H10）：不带商品、不动库存的一笔收入
     case redeem
+    /// 改进价（H11）：改最近一次带进价的进货 / 期初的单价
+    case reprice
 
     /// 只能联网提交、不进离线队列（§5.6 第 1 条）。`opening` 是否需要联网取决于商品新旧，由本地库入队时判断（`LocalDB.checkOfflineOpening`）。
-    public var onlineOnly: Bool { self == .count || self == .productReviewComplete }
+    /// 改进价也只能联网：它依赖服务器上「最近一次进货」和库存的现状，带 `base_ver`（§5.6 第 2 条）。
+    public var onlineOnly: Bool { self == .count || self == .productReviewComplete || self == .reprice }
 }
 
 /// 一条待传的 op（`POST /v1/sync` 的 `ops[]` 一项）。

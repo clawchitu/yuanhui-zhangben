@@ -45,6 +45,7 @@ public struct PendingEntry: Hashable, Sendable, Identifiable {
         case .expiryDispose: "处理快过期"
         case .lotSnooze: "快过期晚点提醒"
         case .redeem: "换购"
+        case .reprice: "改进价"
         }
     }
 
@@ -237,6 +238,8 @@ extension LocalDB {
             amount = p.amount_fen
         case .void, .expiryDispose, .lotSnooze:
             break
+        case .reprice:  // 只能联网提交，正常不会留在待传队列里；万一有，只显示商品名（H11 后续 PR 接界面）
+            names = try productName(p.product_id).map { [$0] } ?? []
         }
         return PendingEntry(id: seq, occurredAt: at, type: type, names: names, quantity: qty, unitName: unit,
                             amountFen: amount, priceOnlyEdit: priceOnly)
