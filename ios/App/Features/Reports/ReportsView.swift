@@ -185,7 +185,11 @@ private struct TodayReport: View {
                 }
             }
             .padding(.top, 10)
-            ProfitNote(costMissing: r.costMissingCount, lossMissing: r.lossCostMissingCount)
+            ProfitNote(costMissing: r.costMissingCount, lossMissing: r.lossCostMissingCount, redeem: r.redeemFen.raw != 0)
+            // 换购（§14 H10）：单独一行，有数才显示（同「优惠」）；三张小卡那排已经满了，不加第四张
+            if r.redeemFen.raw != 0 {
+                WideStat(title: "换购", fen: r.redeemFen, id: "reports.redeem").padding(.top, 10)
+            }
             TopSellers(items: r.topSellers)
             if showsNow {
                 LowStock(items: r.lowStock, units: units)
@@ -292,8 +296,11 @@ private struct YuanText: View {
 private struct ProfitNote: View {
     let costMissing: Int
     let lossMissing: Int
+    /// 这一天 / 这个月有换购：加一句说明，免得以为「换购」一行要另外加上去
+    var redeem = false
 
     static let formula = "赚了 = 卖出 − 进价，损耗和盘点少的另算"
+    static let redeemNote = "换购的钱已经算在「卖了」和「赚了」里"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -308,6 +315,10 @@ private struct ProfitNote: View {
                 Text("有 \(lossMissing) 笔损耗没算进价")
                     .foregroundStyle(Tokens.Palette.sell)
                     .accessibilityIdentifier("reports.lossMissing")
+            }
+            if redeem {
+                Text(Self.redeemNote)
+                    .accessibilityIdentifier("reports.redeemNote")
             }
         }
         .font(TypeScale.secondary)
@@ -484,7 +495,7 @@ private struct MonthReport: View {
                          id: "reports.stockValue")
             }
             .padding(.top, 10)
-            ProfitNote(costMissing: m.costMissingCount, lossMissing: m.lossCostMissingCount)
+            ProfitNote(costMissing: m.costMissingCount, lossMissing: m.lossCostMissingCount, redeem: m.redeemFen.raw != 0)
             // 金额是固定字号、整个显示：两张并排放不下（窄屏、大字、金额长）就一张一行
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { wideStats }
@@ -499,6 +510,9 @@ private struct MonthReport: View {
 
 extension MonthReport {
     @ViewBuilder fileprivate var wideStats: some View {
+        if m.redeemFen.raw != 0 {
+            WideStat(title: "换购", fen: m.redeemFen, id: "reports.redeem")
+        }
         if m.discountFen.raw != 0 {
             WideStat(title: "优惠", fen: m.discountFen, id: "reports.discount")
         }
