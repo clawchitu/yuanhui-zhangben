@@ -120,6 +120,8 @@ final class S25UITests: XCTestCase {
         cost.tap()
         cost.typeText("3.2")
         el(app, "review.keyboardDone").tap()
+        // t-21：22b 的卖价、进价也是上下排
+        XCTAssertGreaterThanOrEqual(cost.frame.minY, app.textFields["review.price"].frame.maxY, "进价在卖价下面一行")
         shot(app, "22b-review")
         el(app, "review.save").tap()
         XCTAssertTrue(el(app, "confirm.sheet").waitForExistence(timeout: 5))
@@ -131,6 +133,55 @@ final class S25UITests: XCTestCase {
         let n = NSPredicate(format: "label == %@", "待确认 1")
         expectation(for: n, evaluatedWith: chip(app, "needsReview"))
         waitForExpectations(timeout: 5)
+    }
+
+    /// t-21：22 的「卖多少钱」「平均进价」一律上下排，不跟着金额位数变（原来 ¥5.00 并排、¥11.00 换行）。
+    /// 标准字号最宽松，原来这里一位数是并排的；大字、最大辅助字号也各看一遍。没进价（能点的框）和有进价（只读框）两种都看；
+    /// 把卖价改成三位数，进价框的位置和宽度不动。每次用搜索框里的字只留一样商品（小屏、大字下列表是懒加载，往下的行不在树里）
+    func testEdit22PriceAndCostAlwaysStacked() {
+        let modes: [(name: String, large: String, extra: [String])] = [
+            ("standard", "off", []),
+            ("large", "on", []),
+            ("ax-max", "on", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
+        ]
+        for mode in modes {
+            func open(_ query: String, _ hex: String) -> XCUIApplication {
+                let app = XCUIApplication()
+                app.launchArguments = ["-uiFixture", "home", "-uiRole", "family", "-uiLargeText", mode.large, "-uiRoute", "products",
+                                       "-uiCostFillGoods", "-uiProductsQuery", query] + mode.extra
+                app.launch()
+                let r = row(app, hex)
+                XCTAssertTrue(r.waitForExistence(timeout: 10), "\(mode.name) \(query)")
+                r.buttons["products.row.edit"].tap()
+                XCTAssertTrue(el(app, "page.productEdit").waitForExistence(timeout: 5))
+                return app
+            }
+            func assertStacked(_ app: XCUIApplication, _ cost: XCUIElement, _ what: String) -> CGRect {
+                let price = app.textFields["edit.price"]
+                XCTAssertTrue(cost.waitForExistence(timeout: 5))
+                XCTAssertGreaterThanOrEqual(cost.frame.minY, price.frame.maxY, "\(mode.name) \(what)：进价在卖价下面一行")
+                XCTAssertGreaterThan(cost.frame.width, app.windows.firstMatch.frame.width * 0.7, "\(mode.name) \(what)：进价占一整行")
+                return cost.frame
+            }
+            // 雪碧 ¥3.00，没进价
+            var app = open("雪碧", "0000000003B1")
+            let before = assertStacked(app, el(app, "edit.fillCost"), "没进价 一位数")
+            shot(app, "t21-edit-fill-1digit-\(mode.name)")
+            let price = app.textFields["edit.price"]
+            price.tap()
+            price.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "118.5")
+            el(app, "edit.keyboardDone").tap()
+            let after = assertStacked(app, el(app, "edit.fillCost"), "没进价 三位数")
+            XCTAssertEqual(before.minX, after.minX, accuracy: 0.5)
+            XCTAssertEqual(before.width, after.width, accuracy: 0.5, "\(mode.name)：金额位数变了，进价框不跟着变")
+            shot(app, "t21-edit-fill-3digit-\(mode.name)")
+            app.terminate()
+            // 青岛，有进价（只读框）
+            app = open("青岛", "000000000202")
+            _ = assertStacked(app, el(app, "edit.averageCost"), "有进价")
+            shot(app, "t21-edit-avg-\(mode.name)")
+            app.terminate()
+        }
     }
 
     /// 22b 自动建的（卖价 0）：卖价框是空的，先填卖价；没网不发请求，只提示要联网
