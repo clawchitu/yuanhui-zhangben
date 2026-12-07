@@ -84,9 +84,12 @@ function storable<S extends Step<unknown>>(step: S): S {
   return step;
 }
 
+/** 改进价的补记行（§5.2「改进价」，§14 H11）：类型借用 cost_fix，但不挂任何卖出行；写库时 flags 加 reprice_fix */
+export type RepriceFixDraft = Draft & { type: "cost_fix"; repriceFix: true };
+
 export interface Step<R> {
   state: CostState;
-  entries: Array<Draft | ReversalDraft<R> | CostFixDraft<R>>;
+  entries: Array<Draft | ReversalDraft<R> | CostFixDraft<R> | RepriceFixDraft>;
 }
 
 const zero = (type: EntryType): Draft => ({
@@ -223,9 +226,9 @@ export const VOIDABLE: ReadonlySet<EntryType> = new Set(["sale", "stock_in", "op
  * 3. k 只增不减：c、k 不回退，已经记的 cost_fix 不冲。
  * 4. 归位：k 为真，且（q ≤ 0 而 v ≠ q × c，或 q > 0 而 v < 0）时，一条 cost_adjust 归位到 v = q × c。
  */
-function voidEntryRaw<R>(s: CostState, target: Draft & { ref: R }, fixedBy?: { ref: R; b: bigint }): Step<R> {
-  if (!VOIDABLE.has(target.type)) throw new CostError(`${target.type} 流水不能直接撤销`);
-  const rev: ReversalDraft<R> = {
+/** 冲销行（§3.3 撤销的记法）：类型相同，数量和金额全部取反，unit_cost_fen、cost_missing 照抄 */
+function reversalOf<R>(target: Draft & { ref: R }): ReversalDraft<R> {
+  return {
     type: target.type,
     qty_delta: -target.qty_delta,
     amount_fen: -target.amount_fen,
@@ -236,6 +239,11 @@ function voidEntryRaw<R>(s: CostState, target: Draft & { ref: R }, fixedBy?: { r
     unit_cost_fen: target.unit_cost_fen,
     reverses: target.ref,
   };
+}
+
+function voidEntryRaw<R>(s: CostState, target: Draft & { ref: R }, fixedBy?: { ref: R; b: bigint }): Step<R> {
+  if (!VOIDABLE.has(target.type)) throw new CostError(`${target.type} 流水不能直接撤销`);
+  const rev = reversalOf(target);
   const entries: Array<Draft | ReversalDraft<R>> = [rev];
   let st: CostState = { ...s, q: s.q + rev.qty_delta, v: s.v + rev.value_delta_fen };
   if (fixedBy) {
@@ -248,6 +256,85 @@ function voidEntryRaw<R>(s: CostState, target: Draft & { ref: R }, fixedBy?: { r
     const c = known(st);
     if ((st.q <= 0n && st.v !== st.q * c) || (st.q > 0n && st.v < 0n)) st = adjust(entries, st, st.q * c);
   }
+  return { state: st, entries };
+}
+
+/**
+ * 改进价要的事实（§5.2「改进价」）。纯函数不查库，这几个数由调用方从流水里数出来（库：reprice.ts；内存参考实现：invariants.ts 的 MemLedger）。
+ * 「最初那一行」O：目标行没被改过价就是它自己，改过的是最早那一次进货 / 期初。
+ */
+export interface RepriceFacts {
+  /** 新单价：目标行是进货 → 每件（箱）的单价；是期初 → 每个基本单位的进价 */
+  unitCostFen: bigint;
+  /** 目标行是进货 → 件数 pack_count；是期初 → 数到的数 N（O 入账前的库存 + O 的 qty_delta） */
+  units: bigint;
+  /** Q0，只有进货用：这批的价当时摊给了多少个货。O 入账前进价已知且库存 > 0 → 入账前库存 + n；否则 n */
+  poolQty: bigint;
+  /** 封顶用的 Q，只有进货用：这批的价当时实际给多少个货定了价 = n + max(O 入账前库存, 0)。进价未知时入账前的货也是按这批的价定的，所以不一定等于 poolQty */
+  capQty: bigint;
+  /** S：O 之后未撤销的卖出原行的基本单位数之和 */
+  soldAfter: bigint;
+  /** F：O 那个 op 当场成本补记过、现在仍未撤销的卖出的基本单位数之和 */
+  fixedQty: bigint;
+}
+
+/**
+ * 改进价（§5.2「改进价」，§14 H11）：把目标行（最近一次带进价的进货 / 期初）的单价改成 f.unitCostFen。
+ * 每个货摊到的差价 δ = num / den（进货：ΔT / Q0；期初：b_new − b_old），只在乘完之后 roundDiv 一次：
+ * 封顶：Q = 进货当时定了价的货数 n + max(入账前库存, 0)（进价已知时就是 Q0）/ 期初数到的数 N。q + S > Q 时（库存里混进了别的货）q、S 按比例缩到合计 Q：
+ * q' = Q × q / (q + S)，S' = Q × S / (q + S)（q ≤ 0 时 S' = Q − q）；否则 q' = q，S' = S。
+ * - 货值：q > 0 → max(0, v + roundDiv(num × q', den))；q ≤ 0 → q × b_new（I3）。c = b_new，q、k 不变。
+ * - 补记 P = [roundDiv(num × (q' + S'), den) − roundDiv(num × q', den)] + F × (b_new − b_old)（q ≤ 0 时方括号里是 roundDiv(num × S', den)），记在一条 cost_fix 的 cogs_fen 上（amount、value_delta 为 0）。
+ * 流水：新行（类型、数量同目标行，金额按新价）→ 目标行的冲销行 → cost_adjust（对到目标货值，为 0 不记）→ 补记（为 0 不记）。
+ * 目标行是不是「最近一次」、35 天、迟到补偿等由调用方判；这里只拒算法本身不成立的输入（类型不对、没带单价、和原价相同、负数）。
+ */
+function repriceRaw<R>(s: CostState, target: Draft & { ref: R }, f: RepriceFacts): Step<R> {
+  if ((target.type !== "stock_in" && target.type !== "opening") || target.unit_cost_fen === null) throw new CostError(`${target.type} 流水没有可改的进价`);
+  if (!s.k) throw new Error("有带进价的进货 / 期初时 cost_known 必为真");
+  nonNegative(f.unitCostFen, "新进价");
+  if (f.unitCostFen === target.unit_cost_fen) throw new CostError("新进价和原来一样");
+  let num: bigint;
+  let den: bigint;
+  let bOld: bigint;
+  let bNew: bigint;
+  let line: Draft;
+  if (target.type === "stock_in") {
+    const n = target.qty_delta;
+    if (n <= 0n || f.units <= 0n || f.poolQty < n || f.capQty < f.poolQty) throw new CostError(`进货行的数量不对：n=${n} 件数=${f.units} Q0=${f.poolQty}`);
+    const tOld = target.amount_fen;
+    const tNew = f.units * f.unitCostFen;
+    num = tNew - tOld;
+    den = f.poolQty;
+    bOld = roundDiv(tOld, n);
+    bNew = roundDiv(tNew, n);
+    line = { ...zero("stock_in"), qty_delta: n, amount_fen: tNew, list_amount_fen: tNew, value_delta_fen: tNew, unit_cost_fen: f.unitCostFen };
+  } else {
+    nonNegative(f.units, "期初数");
+    bOld = target.unit_cost_fen;
+    bNew = f.unitCostFen;
+    num = bNew - bOld;
+    den = 1n;
+    line = { ...zero("opening"), qty_delta: target.qty_delta, value_delta_fen: target.value_delta_fen + f.units * num, unit_cost_fen: bNew };
+  }
+  nonNegative(f.soldAfter, "之后卖出的数量");
+  nonNegative(f.fixedQty, "当场补记的数量");
+  const rev = reversalOf(target);
+  const entries: Array<Draft | ReversalDraft<R> | RepriceFixDraft> = [line, rev];
+  // 封顶（§5.2）：差价最多摊给这批的价当时摊到的那么多个货 Q（进货 Q0；期初是数到的数 N）。
+  // 现有库存 q 加上之后卖掉的 S 超过 Q，说明混进了别的货（撤销了更早的卖出、盘盈）：q、S 按比例缩到合计 Q，
+  // 这次改价动的钱（货值变动 + 补记）不超过 |ΔT|。库存 ≤ 0 时货值另有归位规则，S 最多算 Q − q（超卖的也是按这批的价卖的）
+  const cap = target.type === "stock_in" ? f.capQty : f.units;
+  const over = s.q + f.soldAfter > cap;
+  const scaled = (x: bigint) => (over && s.q > 0n ? roundDiv(num * cap * x, den * (s.q + f.soldAfter)) : roundDiv(num * x, den));
+  const shift = scaled(s.q);
+  // 已卖出的份额：库存为正时取「合计 − 库存那份」，两份不各自舍入（否则各进 0.5 分，合计会比 ΔT 多 1 分）；
+  // 封顶生效时合计正好是 num × Q / den（进价已知的进货就是 ΔT）
+  const soldPart = s.q > 0n ? (over ? roundDiv(num * cap, den) : roundDiv(num * (s.q + f.soldAfter), den)) - shift : roundDiv(num * (over ? cap - s.q : f.soldAfter), den);
+  const shifted = s.v + shift;
+  const goal = s.q > 0n ? (shifted > 0n ? shifted : 0n) : s.q * bNew;
+  const st = adjust(entries, { ...s, v: s.v + line.value_delta_fen + rev.value_delta_fen, c: bNew }, goal);
+  const p = soldPart + f.fixedQty * (bNew - bOld);
+  if (p !== 0n) entries.push({ ...zero("cost_fix"), type: "cost_fix", cogs_fen: p, repriceFix: true });
   return { state: st, entries };
 }
 
@@ -268,7 +355,7 @@ function lateCompensateRaw<R>(before: CostState, step: Step<R>): Step<R> {
   if (dq === 0n && dv === 0n) return step;
   const after = step.state;
   const comp: LateDraft = { ...zero("count"), qty_delta: -dq, value_delta_fen: -dv, cogs_fen: dv, cost_missing: !after.k && dq !== 0n, late: true };
-  const entries: Array<Draft | ReversalDraft<R> | CostFixDraft<R>> = [...step.entries, comp];
+  const entries: Step<R>["entries"] = [...step.entries, comp];
   let st: CostState = { ...after, q: before.q, v: before.v };
   if (st.k) {
     const c = known(st);
@@ -292,7 +379,7 @@ export function settle<R>(before: CostState, step: Step<R>, late: boolean): Step
 }
 
 /** 不做范围检查的算法，给 writeStep 先组合再经 settle 检查；不经 writeStep 写库的调用方不许用 */
-export const raw = { stockIn: stockInRaw, sale: saleRaw, removeStock: removeStockRaw, voidEntry: voidEntryRaw } as const;
+export const raw = { stockIn: stockInRaw, sale: saleRaw, removeStock: removeStockRaw, voidEntry: voidEntryRaw, reprice: repriceRaw } as const;
 
 // 对外的入口：每一步都过 storable（§14 S05-4）
 export const stockIn = <R>(...a: Parameters<typeof stockInRaw<R>>): Step<R> => storable(stockInRaw<R>(...a));
@@ -301,3 +388,4 @@ export const count = <R>(...a: Parameters<typeof countRaw<R>>): Step<R> => stora
 export const opening = <R>(...a: Parameters<typeof openingRaw<R>>): Step<R> => storable(openingRaw<R>(...a));
 export const removeStock = <R>(...a: Parameters<typeof removeStockRaw<R>>): Step<R> => storable(removeStockRaw<R>(...a));
 export const voidEntry = <R>(...a: Parameters<typeof voidEntryRaw<R>>): Step<R> => storable(voidEntryRaw<R>(...a));
+export const reprice = <R>(...a: Parameters<typeof repriceRaw<R>>): Step<R> => storable(repriceRaw<R>(...a));

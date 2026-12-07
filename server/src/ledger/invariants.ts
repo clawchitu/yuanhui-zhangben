@@ -1,7 +1,7 @@
 // 不变式（§3.3 I1–I3 以及 §5.2 成本补记的几条推论），对一个商品的流水序列断言。
 // MemLedger 是 cost.ts 的内存参考实现：把一个商品的流水按顺序记在数组里，撤销、补记都按 §3.3 / §5.2 的记法。
 // cost.json 向量和 fast-check 性质测试都跑它；S05b 的数据库实现用同一套检查函数对库里的流水断言。
-import { CostError, count, FEN, INT32, opening, removeStock, sale, stockIn, voidEntry, type CostState, type Draft, type MissingSale, type Step } from "./cost.ts";
+import { CostError, count, FEN, INT32, opening, removeStock, reprice, sale, stockIn, voidEntry, type CostState, type Draft, type MissingSale, type RepriceFacts, type Step } from "./cost.ts";
 
 export interface Row extends Draft {
   idx: number;
@@ -9,6 +9,13 @@ export interface Row extends Draft {
   covers: number[] | null;
   voided: boolean;
   costFixBy: number | null;
+  /** 改进价的新行（§3.3「改进价的记法」）：of = 被它取代的那一行，origin = 最初那次进货 / 期初 */
+  reprice?: { of: number; origin: number };
+  /** 改进价的补记行（flags.reprice_fix）：cost_fix 类型但不挂卖出行 */
+  repriceFix?: boolean;
+  /** 只有 MemLedger 填：进货的件数 / 带进价期初数到的数（改进价要用），和这一行属于第几步（同一个 op） */
+  units?: bigint;
+  step?: number;
 }
 
 export type Action =
@@ -17,7 +24,8 @@ export type Action =
   | { type: "opening"; counted_qty: bigint; unit_cost_fen: bigint | null }
   | { type: "count"; counted_qty: bigint }
   | { type: "expire_loss" | "supplier_return"; qty: bigint }
-  | { type: "void"; target: number };
+  | { type: "void"; target: number }
+  | { type: "reprice"; target: number; unit_cost_fen: bigint };
 
 export class MemLedger {
   readonly initial: CostState;
@@ -37,19 +45,53 @@ export class MemLedger {
       .map((r) => ({ ref: r.idx, qty: -r.qty_delta, amount_fen: r.amount_fen }));
   }
 
+  /** 改进价的目标行（§5.2）：最后一条未撤销、非冲销、带单价的进货 / 期初原行；没有返回 null */
+  repriceTarget(): number | null {
+    for (let i = this.rows.length - 1; i >= 0; i--) {
+      const r = this.rows[i]!;
+      if ((r.type === "stock_in" || r.type === "opening") && r.reverses === null && !r.voided && r.unit_cost_fen !== null) return i;
+    }
+    return null;
+  }
+
+  /** 从流水里数出改进价要的事实（§5.2「改进价」；库里的同一套在 reprice.ts） */
+  repriceFacts(t: Row, unitCostFen: bigint): RepriceFacts {
+    const o = this.rows[t.reprice?.origin ?? t.idx]!;
+    const before = this.rows.slice(0, o.idx);
+    const qBefore = this.initial.q + before.reduce((x, r) => x + r.qty_delta, 0n);
+    const kBefore = this.initial.k || before.some((r) => (r.type === "stock_in" || r.type === "opening") && r.reverses === null && r.unit_cost_fen !== null);
+    const fix = this.rows.find((r) => r.step === o.step && r.type === "cost_fix" && r.covers !== null);
+    const sum = (rs: Row[]) => rs.reduce((x, r) => x - r.qty_delta, 0n);
+    return {
+      unitCostFen,
+      units: t.units!,
+      poolQty: kBefore && qBefore > 0n ? qBefore + t.qty_delta : t.qty_delta,
+      capQty: t.qty_delta + (qBefore > 0n ? qBefore : 0n),
+      soldAfter: sum(this.rows.filter((r) => r.idx > o.idx && r.type === "sale" && r.reverses === null && !r.voided)),
+      fixedQty: fix === undefined ? 0n : sum(this.rows.filter((r) => r.costFixBy === fix.idx && !r.voided)),
+    };
+  }
+
+  private steps = 0;
+
   /** 应用一个动作，返回新产生的行号（第一个是主流水）。抛 CostError 时什么都不改 */
   apply(a: Action): number[] {
     const s = this.state;
     let step: Step<number>;
+    /** 主流水要记的件数 / 期初数，和改进价的指向 */
+    let units: bigint | undefined;
+    let repriced: Row["reprice"];
     switch (a.type) {
       case "stock_in":
         step = stockIn(s, a.pack_qty * a.pack_count, a.pack_count * a.unit_cost_fen, a.unit_cost_fen, this.missing());
+        units = a.pack_count;
         break;
       case "sale":
         step = sale(s, a.pack_qty * a.pack_count, a.amount_fen, a.list_amount_fen);
         break;
       case "opening":
         step = opening(s, a.counted_qty, a.unit_cost_fen, this.missing());
+        units = a.counted_qty;
         break;
       case "count":
         step = count(s, a.counted_qty);
@@ -67,17 +109,33 @@ export class MemLedger {
         t.voided = true;
         break;
       }
+      case "reprice": {
+        const t = this.rows[a.target];
+        // 只能改最近一次带进价的进货 / 期初（§5.2）；和原价相同等由 reprice 拒
+        if (!t || this.repriceTarget() !== a.target) throw new CostError(`第 ${a.target} 行不是最近一次带进价的进货 / 期初`);
+        step = reprice(s, { ...t, ref: t.idx }, this.repriceFacts(t, a.unit_cost_fen));
+        t.voided = true;
+        units = t.units;
+        repriced = { of: t.idx, origin: t.reprice?.origin ?? t.idx };
+        break;
+      }
     }
     const out: number[] = [];
-    for (const e of step.entries) {
+    const stepNo = this.steps++;
+    for (const [i, e] of step.entries.entries()) {
       const idx = this.rows.length;
+      const { repriceFix, ...draft } = e as Draft & { repriceFix?: true };
       const row: Row = {
-        ...e,
+        ...draft,
         idx,
         reverses: "reverses" in e ? (e.reverses as number) : null,
         covers: "covers" in e ? (e.covers as number[]) : null,
         voided: false,
         costFixBy: null,
+        step: stepNo,
+        ...(repriceFix ? { repriceFix: true } : {}),
+        ...(i === 0 && units !== undefined ? { units } : {}),
+        ...(i === 0 && repriced ? { reprice: repriced } : {}),
       };
       for (const c of row.covers ?? []) this.rows[c]!.costFixBy = idx;
       this.rows.push(row);
@@ -130,7 +188,7 @@ export function assertLedger(initial: CostState, state: CostState, rows: Row[]) 
   }
   // 每条 cost_fix 的数量合计 × b = cogs，实收合计 = amount；补记的只能是当时仍有效、等待补记的卖出行
   for (const r of rows) {
-    if (r.type !== "cost_fix" || r.covers === null) continue;
+    if (r.type !== "cost_fix" || r.covers === null || r.repriceFix) continue;
     const cov = r.covers.map((i) => rows[i]!);
     check(cov.length > 0, `cost_fix ${r.idx} 没有补记任何行`);
     check(cov.every((x) => x.costFixBy === r.idx), `cost_fix ${r.idx} 的补记行没有指回它`);
@@ -144,6 +202,7 @@ export function assertLedger(initial: CostState, state: CostState, rows: Row[]) 
     check(r.cogs_fen === cov.reduce((x, c) => x - c.qty_delta, 0n) * r.unit_cost_fen!, `cost_fix ${r.idx} 的进价合计不对`);
   }
   assertCostFixReversals(rows);
+  assertReprice(rows);
   // 金额为 0 的 cost_adjust 不记（§5.2 通则）
   check(rows.every((r) => r.type !== "cost_adjust" || r.value_delta_fen !== 0n), "出现了金额为 0 的 cost_adjust");
 }
@@ -160,7 +219,7 @@ function assertCostFixReversals(rows: Row[]) {
   for (const r of rows) {
     if (r.type !== "cost_fix" || r.reverses === null) continue;
     const f = rows[r.reverses]!;
-    check(f.covers !== null, `cost_fix 冲销行 ${r.idx} 指向的第 ${f.idx} 行不是原 cost_fix`);
+    check(f.covers !== null && !f.repriceFix, `cost_fix 冲销行 ${r.idx} 指向的第 ${f.idx} 行不是原 cost_fix`);
     const prev = rows[r.idx - 1];
     check(prev !== undefined && prev.type === "sale" && prev.reverses !== null, `cost_fix 冲销行 ${r.idx} 前面不是卖出的冲销行`);
     const sold = rows[prev!.reverses!]!;
@@ -181,12 +240,49 @@ function assertCostFixReversals(rows: Row[]) {
     if (r.type === "sale" && r.costFixBy !== null && r.voided) check(seen.has(r.idx), `被补记的卖出第 ${r.idx} 行撤销了但没有冲 cost_fix`);
   }
   for (const f of rows) {
-    if (f.type !== "cost_fix" || f.covers === null) continue;
+    if (f.type !== "cost_fix" || f.covers === null || f.repriceFix) continue;
     const all = rows.filter((r) => r.idx === f.idx || (r.type === "cost_fix" && r.reverses === f.idx));
     const live = f.covers.map((i) => rows[i]!).filter((x) => !x.voided);
     const sum = (xs: Row[], k: (r: Row) => bigint) => xs.reduce((x, r) => x + k(r), 0n);
     check(sum(all, (r) => r.amount_fen) === sum(live, (x) => x.amount_fen), `cost_fix ${f.idx} 含冲销的实收净额不等于仍有效的被补记卖出合计`);
     check(sum(all, (r) => r.cogs_fen) === sum(live, (x) => -x.qty_delta) * f.unit_cost_fen!, `cost_fix ${f.idx} 含冲销的进价净额不等于仍有效的被补记卖出合计`);
+  }
+}
+
+/**
+ * 改进价的结构（§3.3「改进价的记法」、§5.2「改进价」，§14 H11）。一次改价产生的流水相邻：
+ *   新行（类型、数量同被取代的那一行，带单价、单价和它不同）→ 那一行的冲销行 →（cost_adjust）→（补记行）
+ * 被取代的行必须已撤销、且只被这一条冲销；origin 沿着 of 一路找回去是同一行；数量净变化为 0（I1 不受影响）。
+ * 补记行：cost_fix 类型，只有 cogs_fen 非零，不挂卖出、不是冲销行、不会被冲销，前面隔着的只能是同一次改价的行。
+ */
+function assertReprice(rows: Row[]) {
+  for (const r of rows) {
+    if (r.reprice) {
+      const t = rows[r.reprice.of];
+      check(t !== undefined && t.idx < r.idx, `改进价的新行 ${r.idx} 指向的行不存在`);
+      check(r.reverses === null && (r.type === "stock_in" || r.type === "opening") && r.type === t!.type, `改进价的新行 ${r.idx} 类型 ${r.type} 与被取代的 ${t!.type} 不同`);
+      check(r.unit_cost_fen !== null && t!.unit_cost_fen !== null && r.unit_cost_fen !== t!.unit_cost_fen, `改进价的新行 ${r.idx} 的单价没有变`);
+      check(r.qty_delta === t!.qty_delta && r.cogs_fen === 0n && !r.cost_missing, `改进价的新行 ${r.idx} 的数量和被取代的行不同`);
+      check(t!.voided, `被改价取代的第 ${t!.idx} 行没有标撤销`);
+      const rev = rows[r.idx + 1];
+      check(rev !== undefined && rev.reverses === t!.idx && rev.type === t!.type, `改进价的新行 ${r.idx} 后面不是被取代行的冲销行`);
+      check(r.reprice.origin === (t!.reprice?.origin ?? t!.idx), `改进价的新行 ${r.idx} 的 origin 没有指向最初那一行`);
+      check(rows[r.reprice.origin]!.reprice === undefined, `改进价的 origin ${r.reprice.origin} 自己也是改价产生的行`);
+    }
+    if (r.repriceFix) {
+      check(r.type === "cost_fix" && r.reverses === null && !r.voided && (r.covers === null || r.covers.length === 0), `补记行 ${r.idx} 的结构不对`);
+      check(r.qty_delta === 0n && r.amount_fen === 0n && r.list_amount_fen === 0n && r.value_delta_fen === 0n && !r.cost_missing && r.unit_cost_fen === null, `补记行 ${r.idx} 除 cogs_fen 外应全为 0`);
+      check(r.cogs_fen !== 0n, `出现了金额为 0 的改进价补记行 ${r.idx}`);
+      check(!rows.some((x) => x.reverses === r.idx), `补记行 ${r.idx} 被冲销了`);
+      // 往前找到同一次改价的新行：中间只能是它的冲销行和 cost_adjust
+      let i = r.idx - 1;
+      while (i >= 0 && rows[i]!.reprice === undefined) {
+        const x = rows[i]!;
+        check(x.type === "cost_adjust" || (x.reverses !== null && x.type !== "cost_fix"), `补记行 ${r.idx} 前面夹了别的流水（第 ${i} 行 ${x.type}）`);
+        i -= 1;
+      }
+      check(i >= 0 && r.idx - i <= 3, `补记行 ${r.idx} 找不到同一次改价的新行`);
+    }
   }
 }
 

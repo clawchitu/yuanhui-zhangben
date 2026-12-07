@@ -792,6 +792,61 @@ describe("换购（H10，§5.3）", () => {
   });
 });
 
+describe("改进价（H11，§5.2、§5.3）", () => {
+  it("上月进货、上月卖出、本月改价：上月的月报、日报、07c 逐字不变；本月多出进货差额、调整和补记，赚了少 162 元；两个月对账等式都成立，月末货值 = 商品投影", async () => {
+    const s = await setup();
+    const a = await s.product({ price: 10000, name: "酒" });
+    const other = await s.product({ price: 300, name: "别的" });
+    const si = stockInOp(a, 10, 5800, SH("2026-10-20T09:00:00"));
+    await s.send(si, stockInOp(other, 5, 100, SH("2026-10-21T09:00:00")));
+    await s.send(saleOp([{ pid: a, n: 6, price: 10000 }, { pid: other, n: 1, price: 300 }], SH("2026-10-25T15:00:00"), 50).op);
+    await s.send(saleOp([{ pid: other, n: 1, price: 300 }], SH("2026-11-03T15:00:00")).op);
+    const urls = ["/v1/reports/month?month=2026-10", "/v1/reports/today?date=2026-10-20", "/v1/reports/today?date=2026-10-25", "/v1/reports/today?date=2026-11-03", "/v1/entries/days?before=2026-11-20&limit=31"];
+    const snap = async () => Promise.all(urls.map((u) => s.get(u)));
+    const before = await snap();
+    const novBefore = await s.get("/v1/reports/month?month=2026-11", "ReportMonth");
+    const todayBefore = await s.get("/v1/reports/today?date=2026-11-20", "ReportToday");
+    expect([before[0].sold_fen, before[0].profit_fen, before[0].stock_value_end_fen]).toEqual([60250, 60250 - 34800 - 100, 23200 + 400]);
+
+    const p = await prod(s.shop.storeId, a);
+    const r = op("reprice", { entry_id: randomUUID(), target_entry_id: si.payload.entry_id, product_id: a, unit_cost_fen: 8500, base_ver: Number(p.stock_ver) }, { at: SH("2026-11-20T19:47:00") });
+    await s.send(r);
+
+    // 上月：逐字不变
+    expect(await snap()).toEqual(before);
+    // 本月：卖了不变；赚了少 6 × 27.00；进货行多 270.00（新行 850 − 冲销 580）；期初与调整 −162.00；笔数 + 1
+    const nov = await s.get("/v1/reports/month?month=2026-11", "ReportMonth");
+    const oct = await s.get("/v1/reports/month?month=2026-10", "ReportMonth");
+    expect([nov.sold_fen, nov.profit_fen - novBefore.profit_fen, nov.discount_fen, nov.cost_missing_count]).toEqual([novBefore.sold_fen, -16200, 0, 0]);
+    const rows = (m: any) => Object.fromEntries(m.reconciliation.rows.map((x: any) => [x.key, x.amount_fen]));
+    expect([rows(nov).stock_in - rows(novBefore).stock_in, rows(nov).opening_and_adjust, rows(novBefore).opening_and_adjust, rows(nov).sale]).toEqual([27000, -16200, undefined, rows(novBefore).sale]);
+    expect(nov.reconciliation.stock_value_start_fen).toBe(oct.stock_value_end_fen);
+    expect(nov.stock_value_end_fen - novBefore.stock_value_end_fen).toBe(27000 - 16200);
+    expect(nov.stock_value_end_fen).toBe(await storeValue(s.shop.storeId));
+    for (const m of [oct, nov]) {
+      const rec = m.reconciliation;
+      expect(rec.stock_value_start_fen + rec.rows.reduce((x: number, y: any) => x + y.amount_fen, 0)).toBe(rec.stock_value_end_fen);
+      for (const x of rec.rows) expect(RECON_KEYS).toContain(x.key);
+    }
+    // 和从流水按定义重算的一致
+    const es = await allEntries(tdb, s.shop.storeId);
+    expectMonthMatches(oct, recompute(es, "2026-10"));
+    expectMonthMatches(nov, recompute(es, "2026-11"));
+    expect(nov.daily.reduce((x: number, d: any) => x + d.profit_fen, 0)).toBe(nov.profit_fen);
+    // 今天的账：补记算在今天（赚了 −162.00），笔数 + 1，卖了不变；07c 列出今天
+    const today = await s.get("/v1/reports/today?date=2026-11-20", "ReportToday");
+    expect([today.sold_fen, today.profit_fen - todayBefore.profit_fen, today.count - todayBefore.count]).toEqual([todayBefore.sold_fen, -16200, 1]);
+    expect((await s.get("/v1/entries/days?before=2026-11-21&limit=1")).days).toEqual([{ date: "2026-11-20", count: 1, amount_fen: 0 }]);
+    // 记的账（07a）：原来那天的进货还在、带 voided_at；今天列出新行
+    const d1020 = (await s.get("/v1/entries?date=2026-10-20")).entries;
+    expect(d1020.map((e: any) => [e.id, e.type, e.voided_at !== null, e.unit_cost_fen])).toEqual([[si.payload.entry_id, "stock_in", true, 5800]]);
+    const d1120 = (await s.get("/v1/entries?date=2026-11-20")).entries;
+    expect(d1120.find((e: any) => e.id === r.payload.entry_id)).toMatchObject({ type: "stock_in", unit_cost_fen: 8500, amount_fen: 85000, voided_at: null });
+    expect(d1120.every((e: any) => e.reverses_entry_id === null)).toBe(true);
+    await s.app.close();
+  });
+});
+
 describe("性能", () => {
   it("redeems 上有 (store_id, occurred_at) 的索引（0008 的 redeems_occurred_idx）：报表、07c、按天流水对换购的查询都按店和时间筛", async () => {
     const r = await sql<{ indexname: string; indexdef: string }>`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = ${tdb.schema} AND tablename = 'redeems'`.execute(tdb.kysely);

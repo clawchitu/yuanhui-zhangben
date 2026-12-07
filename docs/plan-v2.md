@@ -153,7 +153,7 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 |---|---|---|
 | `ops` | `id uuid, store_id, device_id, type, payload jsonb, payload_hash, occurred_at, received_at, status 'applied'\|'rejected'\|'held', reject_code, result jsonb, resolved_at null, resolved_by_device null, flags jsonb` | 主键 `(store_id, id)`（§3 通用约定，§14 S02-8），幂等靠它；`payload_hash` 的算法见 §4.2，时钟被校正的 op 把手机填的原值存在 `flags.client_occurred_at`（§14 S04-11）；`result` 存当初返回给手机的结果（含 remap、拒绝原因），重发时原样返回；被拒的、暂存待确认的（§4.5）也留档；暂存的 op 被家用手机处理后，`status` 改成 `applied`（记上）或 `rejected`（`reject_code = discarded`，不要），并写 `resolved_at / resolved_by_device` |
 | `sale_batches` | `id, store_id, device_id, list_total_fen, paid_total_fen, occurred_at, received_at, rev` | 原价和实收；`paid_total_fen` 在撤销单行后不改，报表按行求和 |
-| `entries` | `id, store_id, seq bigint, op_id, batch_id null, type, reverses_entry_id null, product_id, barcode, name_snapshot, unit_name, pack_qty, pack_count, qty_delta int, list_amount_fen, amount_fen, unit_cost_fen null, cogs_fen, value_delta_fen, cost_missing bool, expiry_date null, device_id, occurred_at, received_at, voided_at null, voided_by_device null, cost_fix_entry_id null, flags jsonb, rev` | `seq` 是本店内的应用顺序；`type ∈ sale, stock_in, opening, count, cost_adjust, cost_fix, expire_loss, supplier_return`；`unique(store_id, seq)`；除 `cost_fix` 外一行最多被冲销一次（`cost_fix` 可以被多次部分冲销：它补记的每一笔卖出被撤销时各冲一条） |
+| `entries` | `id, store_id, seq bigint, op_id, batch_id null, type, reverses_entry_id null, product_id, barcode, name_snapshot, unit_name, pack_qty, pack_count, qty_delta int, list_amount_fen, amount_fen, unit_cost_fen null, cogs_fen, value_delta_fen, cost_missing bool, expiry_date null, device_id, occurred_at, received_at, voided_at null, voided_by_device null, cost_fix_entry_id null, flags jsonb, rev` | `seq` 是本店内的应用顺序；`type ∈ sale, stock_in, opening, count, cost_adjust, cost_fix, expire_loss, supplier_return`；`unique(store_id, seq)`；除 `cost_fix` 外一行最多被冲销一次（`cost_fix` 可以被多次部分冲销：它补记的每一笔卖出被撤销时各冲一条）。`flags` 里与改进价有关的两个键 `reprice`、`reprice_fix` 见下面「改进价的记法」（§14 H11） |
 | `redeems`（换购，H10） | `id, store_id, op_id, reverses_id null, amount_fen, device_id, occurred_at, received_at, voided_at null, voided_by_device null, flags jsonb, rev` | 不带商品、不动库存和货值的收入：店里做「一元换购」这类活动时收的钱。主键 `(store_id, id)`，原行的 `id` 由手机生成；原行 `amount_fen > 0`，冲销行 `amount_fen < 0` 且 `reverses_id` 指向原行，`unique(store_id, reverses_id)`（一行最多冲销一次）；`unique(store_id, rev)`。**不进 `entries`**：`entries` 每一行都有商品，不变式 I1–I6 和对账都按商品求和，换购没有商品（§14 H10） |
 | `stock_lots` | `id, store_id, product_id, source_entry_id, expiry_date null, qty_in, qty_left, snoozed_until null, closed_at null, closed_reason null, handle_ver int, rev` | 只用于到期提醒，**不参与成本**；生命周期和 `handle_ver` 见 §5.4 |
 | `lot_moves` | `store_id, entry_id, lot_id, qty` | 每笔卖出/损耗/盘点扣了哪个批次，撤销时原样加回 |
@@ -176,6 +176,14 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 **撤销的记法（规则）**：原流水打 `voided_at`（界面上划线显示）；同时新增一行**冲销流水**，`type` 与原行相同、`reverses_entry_id` 指向原行、所有数量和金额取反、`occurred_at` = 撤销发生的时间。报表对所有行（原行 + 冲销行）按各自的 `occurred_at` 求和，所以「撤销算在撤销那天」；当天撤当天的（绝大多数情况）正好抵消。列表界面不显示冲销行。`unit_cost_fen` 是单价不是金额，冲销行**照抄原行、不取反**（进货的冲销行、`cost_fix` 的冲销行都一样）。`pack_count` 随数量取反，`pack_qty` 是换算、照抄不取反；手机解码和求和要接受负的 `pack_count`（列表不显示冲销行，只在求和时用到，§14 S05-11）。好处：已经过去的月份的月初货值不会被事后改动，对账等式永远是同一张流水表的求和。
 
 换购的撤销同一个记法（§14 H10）：`redeems` 原行打 `voided_at`，加一行金额取反、`reverses_id` 指向原行、`occurred_at` = 撤销时间的冲销行；冲销行的 id 用 `derivedId` 算，撞上已有的行 → `rejected invalid`。
+
+改进价的记法（§14 H11，算法在 §5.2）：**不新增流水类型**（0.1.0 的手机遇到不认识的类型会解码失败），一个 `reprice` op 在同一个事务里写最多四行，`seq` 相邻、`occurred_at` 都是服务器收到它的时间（不用手机报的时间：改进价只能联网提交，手机时钟偏慢也不会把补记落到过去的日子、改动以前月份的数；op 自己那一行照旧留手机报的时间）：
+1. **新行**：类型同目标行（`stock_in` 或 `opening`），`id` = payload 的 `entry_id`；数量、件数、换算、条码、单位、到期日、商品名快照照抄目标行，`unit_cost_fen` = 新单价，金额按新价。`flags.reprice = {of, origin, old_unit_cost_fen, first_occurred_at}`：`of` 是被它取代的那一行，`origin` 是最初那次进货 / 期初（改过几次都指向同一行），`old_unit_cost_fen` 是改之前的单价，`first_occurred_at` 是最初那一行的时间。「谁、何时、从多少改到多少」= 新行的 `device_id`、`occurred_at`、`flags.reprice.old_unit_cost_fen` → `unit_cost_fen`；`ops` 里另有原始 payload。
+2. **目标行的冲销行**：照撤销的记法（全部取反、`unit_cost_fen` 照抄、`pack_count` 取反、展示字段照抄），目标行打 `voided_at / voided_by_device`。
+3. `cost_adjust`：把货值对到 §5.2 算出的目标货值，为 0 不记。
+4. `cost_fix`（补记）：`amount_fen = 0`，`cogs_fen` = 补记额 `P`（可正可负），`value_delta_fen = 0`，`unit_cost_fen` 为空，`flags.reprice_fix = true`，不挂任何卖出行（没有行的 `cost_fix_entry_id` 指向它）；`P = 0` 不记。它不会被冲销。
+
+保质期批次不关不建：`stock_lots.source_entry_id` 从目标行改指到新行（取一个新 `rev`），以后撤销新行照常关批次。
 
 撤销的三条补充（§14 S05-12、S05-13）：
 - `voided_at` 记撤销 op 的 `occurred_at`（时钟校正之后的），与冲销行的 `occurred_at` 是同一个值，「撤销算在撤销那天」只有一个口径；服务器收到的时间在冲销行的 `received_at` 上。
@@ -279,6 +287,7 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 | `opening` | `entry_id, product_id, counted_qty, unit_cost_fen?, expiry_date?, base_ver?, base_qty?`（新商品第二步「货架上现在有几个」；`base_ver` 何时必带见 §5.6） | 家用 |
 | `product_review_complete` | `entry_id, product_id, unit_cost_fen（必填，可为 0）, counted_qty, base_ver, base_qty?, 保质期设置?, expiry_date?`（22b 待确认补全；`entry_id` 是它生成的那条 `opening` 流水的 id）→ 记一条 `opening` 流水，清 `needs_review` | 家用，**只能联网提交**（§5.6） |
 | `count` | `entry_id, product_id, counted_qty, base_qty, base_ver` | 家用，**只能联网提交**（§5.6） |
+| `reprice`（改进价，H11） | `entry_id, target_entry_id, product_id, unit_cost_fen, base_ver`。`target_entry_id` 是要改的那一行（这个商品最近一次带进价的进货 / 期初，定义见 §5.2），`entry_id` 是取代它的新行的 id，`unit_cost_fen` 是新单价（口径同目标行：进货是每件 / 每箱的单价，期初是每个基本单位的进价；0 至 99,999,999 分），`base_ver` 必带 | 家用，**只能联网提交**（§5.6） |
 | `expiry_dispose` | `lot_id, handle_ver, actual_qty, action: sold_out\|discard\|return, entry_id` | 家用 |
 | `lot_snooze` | `lot_id, handle_ver, actual_qty, days` | 家用 |
 
@@ -288,6 +297,7 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 - `product_edit` 的「逐字段后写者赢」，先后按**到达服务器、被应用**的顺序，不按 `occurred_at`（手机时钟不可信）；只改 payload 里带了的字段，没带的不动（S04-4）。改基本单位时，该商品所有单件码的 `unit_name` 跟着改，整件码不动（S04-5，§3.2）。
 - `product_review_complete`：`track_expiry / expiry_warn_days / shelf_life_months` 随 payload 写进商品，没带的不动；清 `needs_review` 单独取一个 rev。商品不是 `needs_review` 时也照收，等于一次进价必填的期初。`expiry_date` 写进 `opening` 流水和新批次，年份 0000 拒 `invalid` 并留档（S06-1、S06-13）。
 - `barcode_link`：`pack_qty = 1` 时服务器写商品的基本单位，不看 payload 的 `unit_name`（不拒）；`pack_qty > 1` 时 `pack_price_fen` 可以不带，为空表示按「单件卖价 × 换算数量」算（S04-5、S02-5、S12-1）。条码已经挂在别的商品上 → 拒，不挪（§4.4）。
+- `reprice`（H11）：先比 `base_ver`（不等 → `rejected stale`，带回最新账面数和版本，手机重拉后重新找目标行），再判目标行。被拒 `invalid` 时结果里多一个 `reason`，手机据此说大白话（只有 `reprice` 带，别的 op 不带；已留档，重发返回同一个）：`no_product` 商品不存在；`no_target` 找不到这一行，或它不是这个商品带进价的进货 / 期初原行；`target_voided` 这一行已经撤销了（包括已经被改过一次价：要改就改取代它的那一行）；`not_latest` 之后又进过货 / 登记过进价，只能改最近那一次；`late_compensated` 这次进货是盘点之后才补传上来的（§5.6 第 4 条，它的价没进货值）；`too_old` 最初那次进货已超出 35 天；`same_price` 和原来一样；`over_limit` 件数 × 新单价超过 99,999,999 分，或算出来的货值存不下；`id_taken` `entry_id`（或服务器派生的行 id）已被占用。id 写成 `urn:uuid:` 前缀的按 `no_target` / `id_taken` 拒，不让它变成 500。
 
 （设备改名、踢人、改密码等不是 op，是在线接口，见 §7。）
 
@@ -305,7 +315,7 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 | payload 不合 `ops.schema.json` | 这个 op `rejected: invalid` 并留档；同批其余照常处理（§14 S04-13） |
 | 账号在注销申请期间 | 不是拒绝：整批 op 一个都不应用、不留档，`results` 为空，拉取照常，响应顶层带 `delete_pending_until`。不能返回 `rejected`，手机会当成终局、不再重发，撤回注销后就丢账了。手机没拿到结果的 op 本来就留在 outbox，看到 `delete_pending_until` 就停止推送，撤回后自动补传。被踢设备在注销期间的补传同样处理（§4.2，§14 S04-2） |
 | 撤销两次 | 第二次无操作（重放则返回第一次的结果） |
-| 盘点、期初、补全、处理快过期时，手机看到的版本已经过时 | `rejected: stale`，`current` 带回最新的账面数或批次状态，手机让人重新确认（§5.4、§5.6） |
+| 盘点、期初、补全、改进价（H11）、处理快过期时，手机看到的版本已经过时 | `rejected: stale`，`current` 带回最新的账面数或批次状态，手机让人重新确认（§5.4、§5.6） |
 | 同一 id 不同内容 | `rejected: id_conflict` |
 | 金额、数量超出 §5.0 的上限或格式不对 | `rejected: invalid` |
 | 进货 0 件（`pack_count = 0`，这批单位成本无定义） | `rejected: invalid` 并留档；卖出行 0 件不拒，照普通行记（§14 S05-3） |
@@ -360,6 +370,7 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
   - 件数 `pack_count` ≤ 99,999；`pack_qty` ≤ 9,999；**基本单位数量**（件数 × 换算、盘点数、期初数、处理快过期时的实际数、扔掉和退货的数量）≤ 9,999,999；`base_qty`（账面数，可以为负）绝对值 ≤ 9,999,999；
   - 一笔卖出 ≤ 200 行；除 `base_qty` 外数量和金额不为负。
   - 换购一笔的金额 1 至 99,999,999 分（同单行金额上限，0 元拒 `invalid`）；手机输入框整数位最多 4 位（≤ ¥9999.99），满 ¥100 记之前先问一句（§14 H10）。
+  - 改进价（`reprice`，§14 H11）的新单价 0 至 99,999,999 分（0 元可以：赠品）；目标行是进货时 `件数 × 新单价` ≤ 99,999,999 分（同进货总价）；和原价相同拒 `invalid`。`limits.json` 有对应的一组。
   - 进货件数 `pack_count` ≥ 1（0 件时 `b = roundDiv(T, 0)` 无定义）：`ops.schema.json` 不改，服务器在应用时判，拒 `invalid` 并留档；`limits.json` 有对应的一组，手机同样拦。卖出行 0 件不拒（§14 S05-3）。
   - 算出来的结果也要存得进列：新的 `stock_qty`（`integer`）和 `stock_value_fen`、各行金额（`bigint`）用 `BigInt` 算完再比；金额、货值、成本还要能按契约 `SignedFen` 下发（JSON 安全整数 ±(2^53−1)），与 `bigint` 取两者更严。超出拒 `invalid` 并留档，在写库之前判；过了这一层写库时再出 22xxx 的记账 op 整个请求 500（§14 S05-4）。
   - 在这些上限内，JSON 数字不超过 2^53，分摊的中间乘积 `2 × L_i × P + L` 不超过 2^63。「件数 × 换算」「件数 × 单价」这类乘积上限 JSON schema 表达不了，由服务器在应用 op 时校验。
@@ -404,6 +415,18 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 - **过期扔掉、退给供货商** `n` 个：成本取法与卖出相同。扔掉记损耗，**不减「赚了」**，在报表「过期损耗」单列；退货不计盈亏。
 - **进价未知（`k` 为假）时的非卖出流水**：过期扔掉、退货、数量有变化的盘点，金额都记 0 并标 `cost_missing = true`（数量没变的盘点不标）；它们**不参加成本补记**（补记只针对卖出），报表在对应的损耗行旁注明「有 N 笔没算进价」。没填进价的 `opening` 不标。
 - **撤销**：卖出 → 加回数量和当时记下的 `cogs`；进货 → 减去数量和总价；其余类型同理取反。撤销后若违反 I3，用一条 `cost_adjust` 归位，**归位目标统一是 `v = q × c`**：`k` 为真，且（`q <= 0` 而 `v ≠ q × c`，或 `q > 0` 而 `v < 0`）时触发。`q > 0` 且 `v >= 0` 时不动。
+- **改进价**（`reprice`，§14 H11；进货单价记错了事后改）。口径一句话：**改了以后，店里现有的货按新价算；这次进货之后已经卖掉的，少算（或多算）的成本补记在今天；以前的流水一行不改，过去月份的数字不变。** 平均进价不直接覆盖，由下面的规则算出。
+  - **目标行** = 这个商品 `seq` 最大的、未撤销、非冲销、`unit_cost_fen` 非空的 `stock_in` 或 `opening` 原行（带进价的期初、待确认补全、补进价都是 `opening`）。只能改这一行：更早的进货已经被后来的进货摊过，差价算不准。最近一次被撤销了，自动落到再前面一条。服务器在店铺锁内重新找一遍，payload 的 `target_entry_id` 对不上就拒（原因见 §4.3）。目标行那个 op 被迟到补偿过（同 op、同商品有 `late_before_count` 行）→ 拒：那次的价没进货值。最初那一行的 `occurred_at` 早于「服务器今天往前第 34 天的零点（上海）」（即手机本地 35 天窗口之外，§3.4）→ 拒。之后盘点过、卖空过都允许。
+  - **记号**。最初那一行（没改过就是目标行；改过的沿 `flags.reprice.origin` 找回去）记为 `O`。`n` = 目标行的 `qty_delta`；目标行是进货：`T_old` = 目标行 `amount_fen`，`T_new` = 件数 × 新单价，`ΔT = T_new − T_old`，`b_old = roundDiv(T_old, n)`，`b_new = roundDiv(T_new, n)`；目标行是期初：`b_old` = 目标行的 `unit_cost_fen`，`b_new` = 新单价，数到的数 `N` = `O` 入账前的库存 + `O` 的 `qty_delta`。
+  - **每个货摊到的差价** `δ = num / den`（有理数，只在乘完以后 `roundDiv` 一次）：
+    - 进货：`num = ΔT`，`den = Q0`。`Q0` 是当时这批的价摊给了多少个货：`O` 入账前「进价已知且库存 > 0」→ `Q0 = 入账前库存 + n`（和老货一起加权平均）；否则 `Q0 = n`（那次是按这批的单价给整个库存定价）。「进价已知」= `O` 之前这个商品有过带单价的 `stock_in / opening` 原行（`k` 只增不减，撤销过的也算）。
+    - 期初：`num = b_new − b_old`，`den = 1`（期初把整个库存按 `b` 定价，每个货正好差这么多；`N = 0` 也有定义）。
+  - **封顶**（负责人待过目，§14 H11）：改一次进货的价，最多只动这次进货定过价的货的钱。记 `Q` = 这批的价当时给多少个货定了价：进货是 `n + max(O 入账前库存, 0)`（进价已知时就是 `Q0`；进价未知时入账前的货也是按这批的单价定的价，`Q > Q0 = n`），期初是 `N`。`q + S <= Q` 时 `q' = q`、`S' = S`。`q + S > Q`（库存里混进了别的货：撤销了更早的卖出、盘盈）时按比例缩到合计 `Q`：`q' = Q × q / (q + S)`，`S' = Q × S / (q + S)`（有理数，和 `num / den` 乘完再 `roundDiv` 一次）；`q <= 0` 时 `S' = Q − q`。这样货值变动加补记（不含当场补记过的那 `F` 个的 `F × (b_new − b_old)`）不超过 `|num| × Q / den`：进价已知的进货就是 `|ΔT|`，期初是 `N × |b_new − b_old|`。
+  - **货值和平均进价**：`q > 0` → 目标货值 = `max(0, v + roundDiv(num × q', den))`；`q <= 0` → 目标货值 = `q × b_new`（I3）。`c = b_new`，`k`、`q` 不变。新品只进过这一次货时，平均进价正好回到他填的新价（差舍入的 1 分以内）。封顶生效时平均进价不一定正好等于新价，`c` 仍是 `b_new`。
+  - **补记**（进「赚了」，记在今天）`P = [roundDiv(num × (q' + S'), den) − roundDiv(num × q', den)] + F × (b_new − b_old)`（库存和已卖出的两份不各自舍入，合计不超过差价；`q <= 0` 时方括号里是 `roundDiv(num × S', den)`）：`S` = `O` 之后（`seq` 更大）未撤销的卖出原行的基本单位数之和；`F` = `O` 那个 op 当场成本补记（`cost_fix`）过、现在仍未撤销的卖出的基本单位数之和（「先卖、后第一次进货」的那些，它们是按 `b_old` 补记的）。只补卖出：盘亏、扔掉、退货分走的那份差价不进损耗行，落在「调整」里。
+  - **写的行**（§3.3「改进价的记法」）：新行（进货：`amount_fen = list_amount_fen = value_delta_fen = T_new`；期初：`value_delta_fen` = 目标行的 + `N × (b_new − b_old)`）→ 目标行的冲销行 → `cost_adjust` = 目标货值 −（`v` + 前两行的 `value_delta` 净额），为 0 不记 → `cost_fix`（`cogs_fen = P`，其余金额为 0），`P = 0` 不记。数量净变化为 0（I1），`v` 仍等于各行 `value_delta` 之和（I2），I3 由目标货值的定义保证，`cost_fix` 的 `value_delta` 仍是 0。`stock_ver + 1`；不写 `last_count_at`；**不参加迟到补偿**（§5.6 第 4 条：它和盘点一样依赖服务器现状，手机时钟偏慢时不能被补偿行抵消掉）。
+  - **撤销**：新行和普通进货 / 期初一样能撤（撤的是整笔进货：减数量、减新总价，必要时归位）；被取代的目标行已经是撤销状态，再撤无操作；`cost_adjust`、`cost_fix`、冲销行照旧不能直接撤。撤掉新行以后，改价当天记的 `cost_adjust` 和补记不跟着冲（和「撤销让进价变已知的那次进货，已记的 `cost_fix` 不冲」同一条）：已卖出的那部分按新价承担成本，撤掉的是按新价的整笔进货。没有「撤销改价」这个动作，改错了就再改一次；中间没有别的账时，改过去再改回来货值、平均进价都复原。
+  - **已知的小误差**（不拦，负责人已知，§14 H11）：① 改价之后再撤销那几笔卖出，货按当时记的旧成本回架，当天的补记不跟着冲，误差留在货值里，以后卖出时带出；② 盘亏、扔掉、退货分走的差价进「调整」不进损耗行；③ 目标行之后库存卖空过又盘盈、或中间撤销过别的进货，按「每个货差 `δ`」估，不是逐笔重放。④ 封顶按比例分（上面「封顶」一条），混进来的货和这批货分不清谁先卖，是估算；卖空以后再盘盈出来的货按旧价估值，改价后 `c` 取新价、平均进价可能和新价差一点，下次进货后带平。⑤ 别的手机离线时撤销了那次进货、改价之后才传上来：撤的是已被取代的旧行，无操作，同步后那台手机上这次进货（新价）还在，要撤再撤一次。⑦ 被迟到补偿过的卖出仍算在 `S` 里，而它的数量已被补偿行加回库存，同一批货在 `q` 和 `S` 里各算一次，可能提前触发封顶，金额小。⑧ 撤掉改过价的新行后 `c`（最近进价）停在新价不回退，和普通进货撤销相同（`k` 只增不减、`c` 保留）。⑥「改过去再改回来复原」只在库存为正、中间没有别的账时成立（库存 ≤ 0 时货值按 `q × b_new` 归位，本来就复原；封顶生效时两次分摊的比例相同，也复原）。
 - 必过向量：
   - 库存 6 包、货值 ¥242.80，进 5 条 × ¥400（1 条 = 10 包）→ 56 包，这批每包 ¥40.00，平均 **¥40.05**。
   - 可乐 5 箱 × ¥48（1 箱 = 24 罐）→ 一共 ¥240.00，入账 120 罐，每罐 ¥2.00（设计稿 06a）。
@@ -413,6 +436,8 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
   - 库存为 0、已知进价 ¥3.00，盘点数到 2 → 货值 ¥6.00。
   - 撤销归位（库存为正、货值为负）：进 10 个共 1000 分，再进 10 个共 100 分，卖 5 个（`cogs` 275），撤销第一次进货 → `q = 5`，`v = −175`，`c = 10` → 归位到 `v = 50`，`cost_adjust` +225。
   - 补记后撤销：期初 10 个没填进价，卖 1 个、再卖 2 个，补进价 ¥2.00（货值 1400），撤销卖 2 个的那笔 → 冲销 `cost_fix`（−400）加 `cost_adjust` +400，货值 1800，9 个，平均仍是 ¥2.00。
+  - 改进价（H11）：新品进 10 个 × ¥58，卖 6 个（`cogs` 348，货值 232），改成 ¥85 → 新行 +850、冲销行 −580、`cost_adjust` −162、补记 `cost_fix` 的 `cogs` 162；货值 340，4 个，平均 ¥85.00。
+  - 改进价、和老货摊过：库存 20 个货值 ¥1700（平均 ¥85），进 10 个错记 ¥58（货值 2280），卖 6 个（`cogs` 456，货值 1824），改回 ¥85（`ΔT` = 270，`Q0` = 30）→ 货值 1824 + `roundDiv(270 × 24, 30)` = 2040，24 个，平均 ¥85.00；`cost_adjust` −54，补记 54。
 
 ### 5.3 对账与报表口径
 
@@ -420,6 +445,11 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 - 赚了 = Σ 进价已知的卖出行 `(amount_fen − cogs_fen)` + Σ `cost_fix` 行 `(amount_fen − cogs_fen)` **+ Σ `redeems.amount_fen`**（换购成本算 0，含冲销行；§14 H10）。尚未补记的 `cost_missing` 卖出行不计入，并在报表上计数；标了 `cost_missing` 的损耗行另行计数（§5.2）。卡片下写「赚了 = 卖出 − 进价，损耗和盘点少的另算」。
 - 卖了 = Σ 卖出行 `amount_fen`（`cost_fix` 行的 `amount_fen` 不算进「卖了」，否则重复）**+ Σ `redeems.amount_fen`**（换购，含冲销行，按各自的 `occurred_at` 归日；§14 H10）。
 - 换购 = Σ `redeems.amount_fen`（含冲销行）。成本算 0：换购的钱整笔进「卖了」，也整笔进「赚了」（两条公式里都已写上）。日报、月报顶层各有 `redeem_fen`；月报每日柱状图 `daily[]` 的 `sold_fen`、`profit_fen` 同口径，都含当天的换购，每日之和照旧等于月合计（S07-5）；09、10 上「换购」单独一行，非零才显示（同「优惠」）。换购不进「优惠」「卖得最好」，不动货值，**不进对账**（对账各行的 key 不加新的）。07c 每天的金额、笔数同样含换购；「笔数大于 0 或金额非零才列」（S07-7）按加上换购以后的数判。`GET /v1/entries?date=` 另带 `redeems[]`（那一天的换购原行，含已撤销的），超出手机本地 35 天的换购也查得到、家用撤得了。导出包加「换购.csv」，「月报.csv」加「换购」一列。
+- 改进价（`reprice`，§14 H11）在报表上的样子，**公式一条都不改**，全是现有各行求和的结果，都算在改价那一天：
+  - 「赚了」：补记行是 `cost_fix`，`amount_fen = 0`、`cogs_fen = P`，所以当天、当月「赚了」减 `P`（改低了就是加）；不进「卖了」「优惠」。
+  - 对账：目标行是进货时「本月进货」加 `ΔT`（新行 + 冲销行的净额；上个月进的货这个月改价，上月的数字不变，差额算在这个月）；目标行是期初时这笔净额落在「期初登记和调整」。另有 `cost_adjust` =（货值变化 − 净额），也在「期初登记和调整」，就是已经不在店里的货（卖掉、盘亏、扔掉、退掉的）分走的那份差价。等式照旧逐分成立，月末货值 = 商品投影之和。
+  - 「记了 N 笔」、07c：新行是原行，改一次价多一笔；冲销行、`cost_adjust` 不算。07c 的金额不变（不是卖出）。导出包「流水.csv」多出这几行，「月报.csv」的数随上面两条变。
+  - 过去月份的月报、日报在改价前后逐字不变（新写的行都落在改价那一刻，被取代的行只多了 `voided_at`，报表的金额不看它）。
 - 优惠 = Σ 卖出行（含冲销行）`(list_amount_fen − amount_fen)`。只对卖出行求和：`cost_fix` 行的 `list_amount_fen` 是 0，算进去是负优惠（§14 S07-2）。
 - `cost_missing` 计数只算未撤销的原行，卖出还要 `cost_fix_entry_id` 为空；顶层 `cost_missing_count` 是商品种数，对账各行是笔数。卖出事后被撤销或补记，过去那天的计数跟着减少；计数只是提醒，金额不受影响（§14 S07-3）。
 - 月末货值一律是「下月第一刻之前全部流水的 `value_delta` 之和」，本月也一样，不说「本月 = 现在」：时钟超前 5 分钟以内又跨月的流水算在下个月，这几分钟里本月月末比商品投影少这一笔，本月月末 = 下月月初照样成立。`opening_and_adjust` 非零才出现，`cost_fix` 不单列并断言为 0（§14 S07-4）。
@@ -464,13 +494,13 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 
 问题：A 数到 10 个，这期间 B 卖了 2 个；如果 A 的盘点晚到并把库存设回 10，就吞掉了 B 的两个。反过来，一笔盘点前发生、盘点后才传上来的卖出，会被多扣一次。规则：
 
-1. **盘点、待确认补全、对已有商品的期初，只能联网提交，不进离线队列。** 手机先把自己的 outbox 传完，再发这一条。没网时这些页面提示「要联网才能盘点」。
-2. op 带 `base_ver`（当时的 `products.stock_ver`；每次库存变动 +1）和 `base_qty`（数的时候账上显示几个）。**服务器只比对 `base_ver`**，`base_qty` 只用来留档和排查，不参与判断：`count` 两个都必带；`product_review_complete` 必带 `base_ver`，`base_qty` 可选；`opening` 两个都可选，但受第 3 条约束。服务器发现 `stock_ver` 已经变了 → 拒 `stale`，带回最新账面数。手机显示「刚才别的手机又记了账，账上现在是 8 个。你数的 10 个还对吗？」，确认或改数后带新版本重发。
+1. **盘点、待确认补全、对已有商品的期初、改进价（`reprice`，§14 H11），只能联网提交，不进离线队列。** 手机先把自己的 outbox 传完，再发这一条。没网时这些页面提示「要联网才能盘点」。
+2. op 带 `base_ver`（当时的 `products.stock_ver`；每次库存变动 +1）和 `base_qty`（数的时候账上显示几个）。**服务器只比对 `base_ver`**，`base_qty` 只用来留档和排查，不参与判断：`count` 两个都必带；`product_review_complete` 必带 `base_ver`，`base_qty` 可选；`reprice` 必带 `base_ver`、没有 `base_qty`（它不改数量；被拒 `stale` 后手机重拉，重新找「最近一次进货」再让人确认）；`opening` 两个都可选，但受第 3 条约束。服务器发现 `stock_ver` 已经变了 → 拒 `stale`，带回最新账面数。手机显示「刚才别的手机又记了账，账上现在是 8 个。你数的 10 个还对吗？」，确认或改数后带新版本重发。
 3. **新商品登记第二步的期初**可以离线（商品是新的，没有可冲突的账面数），随 `product_upsert` 一起排队，不带 `base_ver`。服务器的判断办法（schema 判断不了商品新旧）：**不带 `base_ver` 的 `opening` 只在这个商品的 `stock_ver = 0`（还没有过任何库存变动）时接受**，否则拒 `stale` 并带回最新账面数，提示重新数；带了 `base_ver` 的按第 2 条比对。条码其实已被别的手机登记（发生别名合并）时，赢家商品通常已有库存变动，自然落入被拒这一支。
    因此**每次库存变动**（卖出、进货、期初、撤销等任何改 `stock_qty` 的流水）`stock_ver + 1`，期初和盘点写 `last_count_at`。`last_count_at` 只往后走：`occurred_at` 更早的期初 / 盘点（版本对得上才会进来）不把它拉回去（§14 S06-11）。`opening` 的第 2、3 条由 S05b 实现；第 4 条、`count / product_review_complete` 的校验和批次在 S06（§14 S05-2）。
 4. **迟到的流水**：任何影响库存的 op 入账时，如果它的 `occurred_at` 早于这个商品最近一次盘点 / 期初的时间（`products.last_count_at`），说明数的时候这些货已经不在货架上了。处理：流水照常入账（收入、成本照记），同时自动追加一条 `count` 类型的补偿流水（数量和货值正好抵消这笔流水对库存的影响，`flags.late_before_count`），库存保持为盘点得到的数。效果：原先被算成盘亏的那几个，改由这笔卖出解释。
    - 口径（§14 S06-8）：补偿行 = −（这一步全部流水的数量合计、货值合计，含 `cost_adjust`），`cogs = −value_delta`；`k` 为假且数量有变化时标 `cost_missing`；`q` 回到这一步之前，`c、k` 用之后的值；违反 I3 时补一条 `cost_adjust` 归位到 `q × c`，也标 `late_before_count`；这一步让 `k` 由假变真时，不论库存正负，补偿后的货值都归位到 `q × c`；收入、成本、`cost_fix` 照记。范围检查（§5.0、§14 S05-4）针对补偿后的最终状态和全部流水，不针对补偿前的中间状态。
-   - 适用范围（§14 S06-9）：卖出、进货、撤销、扔掉 / 退货；`count / opening / product_review_complete` 本身不补偿。严格早于才算迟到，相等不算。补偿行与主流水同一个 op、同一台设备、同一个 `occurred_at`，`seq` 相邻。撤销发生在盘点之后的不补偿，库存 = 盘点数 + 退回的数（§14 S06-11）。
+   - 适用范围（§14 S06-9）：卖出、进货、撤销、扔掉 / 退货；`count / opening / product_review_complete / reprice` 本身不补偿（`reprice` 也不写 `last_count_at`，§14 H11）。严格早于才算迟到，相等不算。补偿行与主流水同一个 op、同一台设备、同一个 `occurred_at`，`seq` 相邻。撤销发生在盘点之后的不补偿，库存 = 盘点数 + 退回的数（§14 S06-11）。
    - 批次（§14 S06-10，§5.4）：被补偿的迟到卖出不扣批次、不写 `lot_moves`；补偿行不动批次；家用可以撤补偿行，收银员不能。
 5. 不做「盘点期间暂停其他手机记账」，店里不能因为有人在盘点就卖不了东西。
 
@@ -492,7 +522,7 @@ yuanhui-zhangben/                 GitHub 私有仓库 clawchitu/yuanhui-zhangben
 | `POST /v1/sync` 推 `sale_batch`、`redeem`（换购，H10） | 能 | 能 | 能 | 只收被踢前的 |
 | 推 `void` | 任意一天、任意手机 | 只能本机的卖出、换购，且那笔的日期 = 服务器收到撤销那天 | 同家用 | 暂存，等家用确认 |
 | 推 `product_upsert` | 完整；条码已存在时不改原商品 | 只能 `quick`（名称 + 卖价）；条码已存在时不改原商品 | 同家用 | 被踢前的：`quick` 直接收，非 `quick` 暂存等家用确认 |
-| 推 `product_edit / barcode_link / barcode_unlink / stock_in / opening / product_review_complete / count / expiry_dispose / lot_snooze` | 能 | **拒** | 能 | 暂存，等家用确认（§4.5） |
+| 推 `product_edit / barcode_link / barcode_unlink / stock_in / opening / product_review_complete / count / reprice / expiry_dispose / lot_snooze`（`reprice` 是改进价，H11） | 能 | **拒** | 能 | 暂存，等家用确认（§4.5） |
 | `POST /v1/sync` 拉 | 全店 | 裁剪版（§4.2） | 演示店全店 | 不返回数据 |
 | `GET /v1/barcode-lookup/:code` | 能 | 能（只返回名称、规格、有没有图） | 能（演示店返回内置假数据，**不调付费接口**） | 拒 |
 | `GET /v1/images/:product_id` | 能 | 能 | 能 | 拒 |
@@ -1580,3 +1610,4 @@ S23b 账号与密码、注销按 Chitu 裁定（11/26）拆两个 PR：S23b-1 �
 | H08 | 22 改商品页怎么加整箱码（黄总 11/28 TestFlight 反馈第 5b 项，负责人 11/28 同意 Fable 方案） | 整箱码列表下面加「加整箱码」（点按区 ≥ 56pt，只家用：收银员没有 22，按钮还要 `canSend(.barcodeLink)`）。点了整屏弹出扫码页（`fullScreenCover`，和 H06 一样；相机区 + 扫码枪 + 手输条码，没改 `ios/App/Scanner/**`）。手输条码在这里收没登记的码（`ManualCodeView(acceptsNew:)`：不自动选候选，满 8 位主按钮是「用这个码」，交出输入框里的码；点了候选交候选；卖出、进货、盘点不变），没相机也能加（Codex 第 1 轮）。扫到的码按本机条码表查（不滤停用，停用商品的码也占着）：没登记 → 进 05，商品固定是这一样（没有「换一个」），填 1 箱 = N 个、箱 / 条 / 提 / 盒、可选整箱卖价，「存好」走 05 原来的 `LocalDB.linkPack`（本地先挂 + 排 `barcode_link`，离线也能排），回到 22 重读整箱码列表。**一个码只属于一个商品，被占的一律不挪**（§4.4）：本商品的单件码 →「这是这个商品单个的码，不能当整箱码」；已是本商品整箱码 →「这个码已经是这个商品的整箱码了，不用再加」；别的商品的整箱码 →「这个码现在是「X」的整箱码，不挪过来。要挂到这里，先去「X」里把它删掉」；别的商品的单件码 →「这个码现在是「X」的单件码，不能挂到这里」（单件码没有删的入口）。本机查不到、服务器上却已被别的手机挂走的，服务器拒 `invalid`，沿用 T43 的现状 | `AddPackView.swift`（`AddPackCheck`）、`EditProductView`、`LinkPackView(lockProduct:)`、`ManualCodeModel.acceptsNew`；测试 `PackCodeTests.testAddPack*/testAddedPack*/testManualAcceptsNewCode`、`PackCodeUITests.testAddPack*` |
 | H09 | 扫到整箱码能不能「这箱当一个商品卖」（黄总 11/28 TestFlight 反馈第 5a 项，负责人 11/28 同意 Fable 方案） | 05（从卖出 / 进货的 04a「这是整箱、整条的码」进来时）在「这个码是一整 箱 / 条 / 提 / 盒」下面加「不是哪个商品的整箱，这箱单独卖」，下面一句「单独卖的话，卖这一箱不扣单瓶的库存，两边各记各的」。点了回到 04a 登记新商品：这个码是新商品自己的单件码（`pack_qty = 1`），基本单位预置成 05 上选的（默认「箱」），04a 上一块黄底说明 + 箱 / 条 / 提 / 盒可改，卖价标签「这一箱卖多少钱」，查到的规格单位不再盖掉它；走现有 `product_upsert`（`base_unit` 随 payload），不新增 op、不改服务端。码已经是别的商品的码（另一台手机刚挂上、同步下来了）：点「单独卖」只提示「这个码现在是「X」的整箱码，要单独卖先去「X」里删掉」（单件码写「已经登记过了」），留在 05，不自动挪；04a 存的时候才发现被占也是同一句。从 22「加整箱码」进的 05 没有这个选项（商品已定）；收银员 04c 进不了 05 | `LinkPackView(onStandalone:)`、`LinkPackModel.takenMessage`、`NewProductModel.sellAsWholePack / setWholePackUnit`、`NewProductView.wholePackBox`；夹具 `-uiPackTakenBy`；测试 `PackCodeTests.testWholePack*`、`PackCodeUITests.testWholePack*`（进货入口、22 进的 05 没有此选项都有断言，Codex 第 1 轮） |
 | H10 | 首页加「换购」快速记一笔（黄总 12/5：店里做「一元换购」这类活动，不扫码、不选商品、不动库存；金额手输，另给 1 / 5 / 8 / 15 元四个键；成本算 0，整笔算利润；算进每天、每月的销售额，看账单独列一行；记错了能撤） | **存法**：新 op `redeem` + 新表 `redeems`，不动 `entries`（§3.3、§4.3）。不采纳「`entries` 加一种没有商品的类型」：0.1.0 的手机解不出没有商品的流水，同步会整包失败；也不采纳「建一个假商品走普通卖出」：会动库存、进「快没货」和「卖得最好」。**口径**（§5.3）：卖了、赚了都含换购，另有 `redeem_fen`；「记了 N 笔」和 07c 含换购；撤销照卖出的规则算在撤销那天；不进对账、优惠、卖得最好。**权限**（§6.1）：同卖出，家用、收银员都能记；收银员只能撤本机当天的。**断网**：同卖出，本地行和 outbox 同一个事务。**界面**：首页「进货」卡下面一条整宽「换购」按钮（收银员在「卖出」卡下面）；点开半屏面板：金额、四个快捷键（只填数、替换，不直接记）、数字键盘、主按钮「记一笔 ¥X」、「不记了」；0 元不能记，满 ¥100 先问一句；记完首页「刚记的 … 换购 ¥X」带「记错了」，走现有的撤销面板；记的账里换购是一张卡。看账今天、本月各加一行「换购」，非零才显示。**旧版**：0.1.0 不认识 `redeems[]` 会忽略，看账的数是对的（服务器算），记的账里看不到换购卡，不强制升级。**上线顺序**：服务端两步先部署，再合手机端；部署后马上拍一份新备份（旧备份用新代码校验月报会对不上）。回退：代码可回退，迁移不回退；库里有换购时旧代码的注销清除和演示店每日重置（同一个清除函数）会被外键挡住，回退期间先手工删那家店的 `redeems` | §3.3、§3.4、§4.2、§4.3、§5.0、§5.3、§6.1；迁移 0008、`ledger/redeem.ts`、`void.ts`、`sync/*`、`reports/*`、`export/*`、`demo/wipe.ts`；ShopCore `LocalDB` v6；`Features/Home`、`Features/Redeem`、`Features/Records`、`Features/Reports` |
+| H11 | 进价记错了能不能改（黄总 12/6：有进货记录的商品，在改商品页改最近那次进货的单价，平均进价由服务器按进货记录重算，不直接覆盖平均进价；口径待负责人过目，先按推荐做） | **做法**：新 op `reprice`（§4.3），只能联网、带 `base_ver`；一个事务里写新行 + 目标行的冲销行 + `cost_adjust` + 补记用的 `cost_fix`，全是 0.1.0 已认识的流水类型，不加表、不加列、不加 `entries.type`（§3.3）。**口径**（§5.2「改进价」）：店里现有的货按新价算；这次进货之后已经卖掉的，差的成本一次补记在改价那天；以前的流水和过去月份的数字不动。不采纳「撤销 + 重新进货」（不原子；平均进价回不到他填的数；批次被关掉重建；进货日期变成今天），也不采纳「回头改原卖出行的成本」（过去月报、对账、已拍备份的校验都会变，§13 第 6 条已否决回填）。**范围**：只能改这个商品最近一次带进价的进货 / 期初（含待确认补全、补进价），且最初那次在 35 天内；之后盘点过也能改；被迟到补偿过的进货不能改。**权限**（§6.1）：家用能，收银员拒，审核号在演示店能，被踢设备暂存等家用确认。**报表**（§5.3）：公式不改；改价当天「赚了」减补记额，当月「本月进货」加减差额，对账「期初登记和调整」多一笔，「记了 N 笔」多一笔。**修改记录**：新行的设备、时间和 `flags.reprice`（原价、被取代的行、最初那次的时间）；被拒的原因在结果的 `reason` 里（§4.3）。**撤销**：新行像进货一样能撤（撤整笔进货）；没有「撤销改价」，改错了再改一次。**已知小误差**三条不追（§5.2）。**旧版**：0.1.0 不会发这个 op；它看到今天多一张普通「进货」卡、原来那张划线，不崩。**上线顺序**：服务端 + 契约（PR1）先部署，再合手机端（本地查询、界面）。回退：代码可回退；迁移 0009 只是给 `ops.type` 的 CHECK 多放行一个值，不回退（库里已有 `reprice` 的 op 时旧代码照常跑：它不读 `ops.type` 的枚举，流水行都是老类型） | §3.3、§4.3、§4.4、§5.0、§5.2、§5.3、§5.6、§6.1；迁移 0009、`ledger/cost.ts`、`ledger/reprice.ts`、`ledger/apply.ts`、`ledger/invariants.ts`、`sync/*`；契约 `ops.schema.json / openapi.yaml / permissions.json / vectors`；ShopCore `Ops`、`Roles` |

@@ -72,6 +72,9 @@ final class OpsSchemaTests: XCTestCase {
             ("redeem 最小", op(27, try RedeemPayload(redeemId: uuid(0x501), amountFen: Fen(1)))),
             ("redeem 上限", op(28, try RedeemPayload(redeemId: uuid(0x502), amountFen: Fen(99_999_999)))),
             ("void redeem", op(29, VoidPayload(target: .redeem(uuid(0x501))))),
+            ("reprice", op(30, try RepricePayload(entryId: uuid(0x111), targetEntryId: uuid(0x105), productId: p, unitCostFen: Fen(8500), baseVer: 12))),
+            ("reprice 改成 0", op(31, try RepricePayload(entryId: uuid(0x112), targetEntryId: uuid(0x105), productId: p, unitCostFen: .zero, baseVer: 0,
+                                                       targetPackCount: 10))),
         ]
     }
 
@@ -150,6 +153,6 @@ final class OpsSchemaTests: XCTestCase {
     }
 
     func testOnlineOnlyOps() {
-        XCTAssertEqual(Set(OpType.allCases.filter(\.onlineOnly)), [.count, .productReviewComplete])
+        XCTAssertEqual(Set(OpType.allCases.filter(\.onlineOnly)), [.count, .productReviewComplete, .reprice])
     }
 }

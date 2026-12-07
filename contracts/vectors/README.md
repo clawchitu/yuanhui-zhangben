@@ -62,6 +62,7 @@
 | `count` | `counted_qty` | 盘点（版本校验不在这里测，见 §5.6） |
 | `expire_loss` / `supplier_return` | `qty` | 过期扔掉 / 退给供货商，基本单位 |
 | `void` | `target_step` | 撤销第几步（从 0 数）产生的主流水 |
+| `reprice` | `target_step, unit_cost_fen` | 改进价（§5.2「改进价」，§14 H11）：把第几步的主流水（进货 / 带进价的期初，或上一次改价产生的新行）的单价改成 `unit_cost_fen`。产生的流水按顺序是：新行、被取代那一行的冲销行（`reverses_step` 指向它所在的步）、`cost_adjust`（为 0 不记）、补记用的 `cost_fix`（只有 `cogs_fen`，不带 `unit_cost_fen` 和 `covers_steps`；为 0 不记）。不是最近一次带进价的进货 / 期初、和原价相同 → `{ "error": "invalid" }` |
 
 **期望流水**（`steps[].expect.entries[]`，按产生顺序）：
 
@@ -84,8 +85,9 @@
 - 补记后撤销卖出：冲销卖出行 + 冲销 `cost_fix`（`b` 取自原 cost_fix 的 `unit_cost_fen`）+ `cost_adjust`（+数量 × `b`）（cost-19）。
 - `k` 只增不减：撤销让进价变已知的那次进货，`k`、`c` 不回退，已记的 `cost_fix` 不冲（cost-09 最后一步）。
 - 撤销后违反 I3 时归位目标统一是 `v = q × c`，`q > 0` 而 `v < 0` 时也触发（cost-21）。
+- 改进价（cost-28–46，初始状态都是空商品，服务器测试把它们逐步经 `/v1/sync` 写库再比一遍）：差价按「每个货摊到多少」分给现有库存（进货值）和之后卖掉的（补记）；和老货一起加权过的摊给 `入账前库存 + n` 个（cost-31、32）；库存 ≤ 0 时货值 = `q × b_new`（cost-30、36）；当场成本补记过的卖出也按新价补差（cost-37）；期初每个货正好差 `b_new − b_old`（cost-38）；改过去再改回来复原（cost-40）；撤销新行 = 撤整笔进货，已记的调整和补记不冲（cost-43）。
 
-`must_pass: true` 的 8 组是 §5.2 列出的必过向量（cost-01–06、19、21）。
+`must_pass: true` 的 10 组是 §5.2 列出的必过向量（cost-01–06、19、21，改进价 cost-28、31）。
 
 ## expiry.json — 保质期批次（§5.4）
 
@@ -118,11 +120,11 @@
 
 | 字段 | 含义 |
 |---|---|
-| `op_type` | `stock_in`（进货 op）、`sale_line`（`sale_batch` 的一行）或 `redeem`（换购 op，H10） |
-| `fields` | 进货、卖出行：`pack_qty, pack_count`，以及 `unit_cost_fen`（进货每件单价）或 `unit_price_fen`（卖出单价）；换购：只有 `amount_fen` |
+| `op_type` | `stock_in`（进货 op）、`sale_line`（`sale_batch` 的一行）、`redeem`（换购 op，H10）或 `reprice`（改进价 op，H11） |
+| `fields` | 进货、卖出行：`pack_qty, pack_count`，以及 `unit_cost_fen`（进货每件单价）或 `unit_price_fen`（卖出单价）；换购：只有 `amount_fen`；改进价：`unit_cost_fen`（新单价）和 `pack_count`（目标行那次进货的件数；目标行是期初时不带） |
 | `expected` | `ok` 或 `invalid` |
 
-规则：`pack_qty × pack_count ≤ 9,999,999`（基本单位数量）；进货 `pack_count × unit_cost_fen ≤ 99,999,999`（进货总价）；卖出 `unit_price_fen × pack_count ≤ 99,999,999`（单行金额）。另外进货 `pack_count ≥ 1`（0 件拒 `invalid`，§14 S05-3；卖出行 0 件不拒）。实收上限见 allocation.json alloc-25、26。换购 `amount_fen` 1 至 99,999,999（0 元拒；这一条 schema 表达得了，向量是为了手机和服务器按同一组数拦，lim-11–14）。
+规则：`pack_qty × pack_count ≤ 9,999,999`（基本单位数量）；进货 `pack_count × unit_cost_fen ≤ 99,999,999`（进货总价）；卖出 `unit_price_fen × pack_count ≤ 99,999,999`（单行金额）。另外进货 `pack_count ≥ 1`（0 件拒 `invalid`，§14 S05-3；卖出行 0 件不拒）。实收上限见 allocation.json alloc-25、26。换购 `amount_fen` 1 至 99,999,999（0 元拒；这一条 schema 表达得了，向量是为了手机和服务器按同一组数拦，lim-11–14）。改进价的新单价 0 至 99,999,999（0 元合法），目标行是进货时 `pack_count × unit_cost_fen ≤ 99,999,999`（lim-15–20）。
 
 ---
 
@@ -161,5 +163,6 @@
 | `5.2-过期退货` | 过期扔掉、退给供货商 | cost-14, 22 |
 | `5.2-范围` | 结果超出可存、可下发范围（金额 ±(2^53−1)，数量 ±2^31）拒 invalid，恰好等于边界收 | cost-25, 26 |
 | `5.2-撤销` | 撤销，违反 I3 时 cost_adjust 归位到 q × c（含 q > 0 而 v < 0） | cost-09, 17, 18, 19, 20, 21 |
+| `5.2-改进价` | 改进价（H11）：没卖过 / 卖了一部分 / 全卖完 / 库存为负 / 和老货摊过 / 中间又进过别的货 / 整箱 / 改高 / 改低 / 改成 0 / 舍入一半 / 先卖后进 / 期初 / 改回去 / 之后盘点过 / 撤销 | cost-28–46 |
 | §5.4 | 保质期 | expiry.json 全部 |
 | §5.5 | 手输前缀匹配 | prefix.json 全部 |

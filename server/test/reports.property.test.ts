@@ -1,6 +1,6 @@
 // S07 性质测试：随机账本 → 报表 = 从流水按 §5.3 的定义独立重算（JS 逐行求和），对账等式恒成立。
 // 随机生成进货（带 / 不带到期日）、期初（填 / 不填进价）、卖出（多行、优惠）、撤销（单行 / 整批，可能跨天跨月）、盘点、
-// 待确认补全（补记成本）、扔掉 / 退货、换购和撤销换购（H10），occurred_at 随机落在 10 月 25 日到 11 月 20 日之间、按随机顺序到达（盘点之后才到的更早流水走迟到补偿）。
+// 待确认补全（补记成本）、扔掉 / 退货、换购和撤销换购（H10）、改进价（H11），occurred_at 随机落在 10 月 25 日到 11 月 20 日之间、按随机顺序到达（盘点之后才到的更早流水走迟到补偿）。
 // 每组结束后比对：两个月的月报、每个有流水的日子和几个空日子的日报、07c 逐页拼起来 = 重算的日子列表（只列笔数 > 0 或金额非零的日子）；本月月末货值 = 全部商品投影货值之和（I2）。
 // 组数：REPORT_PROP_RUNS（默认 300）。
 import { randomUUID } from "node:crypto";
@@ -34,7 +34,8 @@ type Gen =
   | { k: "review"; p: number; n: number; cost: number; t: number }
   | { k: "dispose"; p: number; actual: number; action: "discard" | "return"; t: number }
   | { k: "redeem"; amount: number; t: number }
-  | { k: "void_redeem"; target: number; t: number };
+  | { k: "void_redeem"; target: number; t: number }
+  | { k: "reprice"; p: number; unit: number; t: number };
 
 const P = 3;
 const tArb = fc.double({ min: 0, max: 1, noNaN: true }).map((x) => Math.floor(T0 + x * SPAN));
@@ -61,6 +62,8 @@ const genArb: fc.Arbitrary<Gen> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ k: fc.constant("dispose" as const), p: fc.nat(P - 1), actual: fc.integer({ min: 0, max: 5 }), action: fc.constantFrom("discard" as const, "return" as const), t: tArb }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("redeem" as const), amount: fc.constantFrom(100, 500, 800, 1500, 1, 99_999_999), t: fc.oneof(tArb, voidDayArb) }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("void_redeem" as const), target: fc.nat(), t: voidDayArb }) },
+  // 改进价（H11）：改这个商品最近一次带进价的进货 / 期初（没有、超过 35 天、和原价相同的被拒，无妨）。行的时间是服务器的现在，不看 t
+  { weight: 2, arbitrary: fc.record({ k: fc.constant("reprice" as const), p: fc.nat(P - 1), unit: fc.integer({ min: 0, max: 500 }), t: tArb }) },
 );
 const scenarioArb = fc.record({ gens: fc.array(genArb, { minLength: 4, maxLength: 30 }), order: fc.array(fc.nat(), { minLength: 30, maxLength: 30 }) });
 
@@ -132,6 +135,13 @@ async function run(s: Scenario) {
           // 撤销两次第二次无操作；撤销时间可能在别的日子、别的月
           if (redeemIds.length > 0) o = op("void", { target: { redeem_id: redeemIds[g.target % redeemIds.length]! } }, { at });
           break;
+        case "reprice": {
+          const t = await tdb.kysely.selectFrom("entries").select("id").where("store_id", "=", shop.storeId).where("product_id", "=", pids[g.p]!)
+            .where("type", "in", ["stock_in", "opening"]).where("reverses_entry_id", "is", null).where("voided_at", "is", null).where("unit_cost_fen", "is not", null)
+            .orderBy("seq", "desc").limit(1).executeTakeFirst();
+          if (t) o = op("reprice", { entry_id: randomUUID(), target_entry_id: t.id, product_id: pids[g.p], unit_cost_fen: g.unit, base_ver: Number((await prod(g.p)).stock_ver) }, { at });
+          break;
+        }
       }
       if (o) await send(o); // 被拒（stale、invalid）的也没关系：报表只看入了账的流水
     }
@@ -143,6 +153,8 @@ async function run(s: Scenario) {
       if (e.reverses_entry_id !== null) mark("reversal");
       if (e.cost_missing) mark("cost_missing");
       if ((e.flags as Record<string, unknown> | null)?.late_before_count) mark("late_comp");
+      if ((e.flags as Record<string, unknown> | null)?.reprice) mark("reprice");
+      if ((e.flags as Record<string, unknown> | null)?.reprice_fix) mark("reprice_fix");
       if (e.reverses_entry_id !== null) {
         const orig = es.find((x) => x.id === e.reverses_entry_id)!;
         if (orig.occurred_at.getTime() < Date.parse("2026-11-01T00:00:00+08:00") && e.occurred_at.getTime() >= Date.parse("2026-11-01T00:00:00+08:00")) mark("cross_month_void");
@@ -211,7 +223,7 @@ describe("报表性质测试（§5.3）", () => {
     console.log("覆盖统计", JSON.stringify(seen));
     if (RUNS >= 100) {
       for (const k of ["type:sale", "type:stock_in", "type:opening", "type:count", "type:cost_fix", "type:cost_adjust", "type:expire_loss", "type:supplier_return", "reversal", "cost_missing", "late_comp", "cross_month_void",
-        "redeem", "redeem_reversal", "cross_month_redeem_void", "redeem_only_day", "redeem_reversal_only_day"]) {
+        "redeem", "redeem_reversal", "cross_month_redeem_void", "redeem_only_day", "redeem_reversal_only_day", "reprice", "reprice_fix"]) {
         expect(seen[k] ?? 0, k).toBeGreaterThan(0);
       }
     }

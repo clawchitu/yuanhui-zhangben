@@ -29,6 +29,7 @@ import { applyBarcodeLink, applyBarcodeUnlink, applyProductEdit, applyProductUps
 import { applyOpening, applySaleBatch, applyStockIn } from "../ledger/apply.ts";
 import { applyVoid, voidTargetSale } from "../ledger/void.ts";
 import { applyRedeem } from "../ledger/redeem.ts";
+import { applyReprice } from "../ledger/reprice.ts";
 import { applyCount } from "../ledger/count.ts";
 import { applyReviewComplete } from "../ledger/costfix.ts";
 import { applyExpiryDispose, applyLotSnooze } from "../ledger/lots.ts";
@@ -51,6 +52,8 @@ export interface OpResult {
   id: string;
   status: "applied" | "rejected" | "held";
   code?: OpResultCode;
+  /** 只有改进价（reprice）被拒 invalid 时带：为什么不能改（契约 OpResult.reason，§4.3） */
+  reason?: string;
   remap?: Record<string, string>;
   current?: Record<string, unknown>;
   replayed?: boolean;
@@ -94,10 +97,11 @@ export const HANDLERS: Record<OpType, Handler> = {
   expiry_dispose: applyExpiryDispose as Handler,
   lot_snooze: applyLotSnooze as Handler,
   redeem: applyRedeem as Handler,
+  reprice: applyReprice as Handler,
 };
 
 /** 记账类 op：预检查之后写库再出 22xxx 只能是服务器自己错了，整个请求 500，不单个拒收（§14 S04-14、S05-4 第三层） */
-export const LEDGER_OPS: ReadonlySet<OpType> = new Set<OpType>(["sale_batch", "void", "stock_in", "opening", "product_review_complete", "count", "expiry_dispose", "lot_snooze", "redeem"]);
+export const LEDGER_OPS: ReadonlySet<OpType> = new Set<OpType>(["sale_batch", "void", "stock_in", "opening", "product_review_complete", "count", "expiry_dispose", "lot_snooze", "redeem", "reprice"]);
 
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;

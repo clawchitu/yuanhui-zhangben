@@ -2415,6 +2415,2902 @@
      "calc": "u = roundDiv(24280, 6) = 4047（4046.67）；d = 8 − 6 = 2；盘盈 = d × u = 8094（写成 d × c 会得 8000）；v = 24280 + 8094 = 32374；c 不变 = 4000；新 u = roundDiv(32374, 8) = 4047（4046.75）"
     }
    ]
+  },
+  {
+   "id": "cost-28",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "must_pass": true,
+   "title": "改进价（必过）：新品进 10 个 × 58.00，卖 6 个，改成 85.00 → 货值 340.00、平均 85.00，补记 162.00",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 34800,
+        "value_delta_fen": -34800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 23200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -16200,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 16200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 34000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "卖了一部分、改高。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=4，v=23200 → 目标货值 34000（v + roundDiv(27000×4,10)），cost_adjust = 34000 − (23200 + 27000) = -16200；S=6，F=0，补记 P = roundDiv(27000×6,10) + 0×(8500−5800) = 16200"
+    }
+   ]
+  },
+  {
+   "id": "cost-29",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、没卖过：进 10 个 × 58.00，改成 85.00 → 只有新行和冲销行，没有调整和补记；再改成一样的被拒",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 85000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "没卖过：S = 0，货值正好多 ΔT。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=10，v=58000 → 目标货值 85000（v + roundDiv(27000×10,10)），cost_adjust = 85000 − (58000 + 27000) = 0；S=0，F=0，补记 P = roundDiv(27000×0,10) + 0×(8500−5800) = 0"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 1,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "error": "invalid"
+     },
+     "calc": "和原价相同：拒 invalid，什么都不记"
+    }
+   ]
+  },
+  {
+   "id": "cost-30",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、全卖完：进 10 个 × 58.00，卖 10 个，改成 85.00 → 货值仍是 0，差价 270.00 全部补记",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "amount_fen": 100000,
+      "list_amount_fen": 100000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -10,
+        "amount_fen": 100000,
+        "list_amount_fen": 100000,
+        "cogs_fen": 58000,
+        "value_delta_fen": -58000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 0,
+       "v": 0,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -27000,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 27000,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 0,
+       "v": 0,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "全卖完：q = 0 走 q × b_new。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=0，v=0 → 目标货值 0（q × b_new = 0×8500），cost_adjust = 0 − (0 + 27000) = -27000；S=10，F=0，补记 P = roundDiv(27000×10,10) + 0×(8500−5800) = 27000"
+    }
+   ]
+  },
+  {
+   "id": "cost-31",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "must_pass": true,
+   "title": "改进价（必过）、和老货摊过：20 个 × 85.00 之后进 10 个错记 58.00，卖 6 个，改回 85.00 → Q0 = 30，货值 2040.00，平均回到 85.00，补记 54.00",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 20,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 20,
+        "amount_fen": 170000,
+        "list_amount_fen": 170000,
+        "cogs_fen": 0,
+        "value_delta_fen": 170000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       }
+      ],
+      "state": {
+       "q": 20,
+       "v": 170000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 30,
+       "v": 228000,
+       "c": 5800,
+       "k": true,
+       "u": 7600
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 45600,
+        "value_delta_fen": -45600,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 24,
+       "v": 182400,
+       "c": 5800,
+       "k": true,
+       "u": 7600
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 1,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 1
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -5400,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 5400,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 24,
+       "v": 204000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "入账前进价已知且库存 > 0：差价摊给 20 + 10 个。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=30，b_new=roundDiv(85000,10)=8500；q=24，v=182400 → 目标货值 204000（v + roundDiv(27000×24,30)），cost_adjust = 204000 − (182400 + 27000) = -5400；S=6，F=0，补记 P = roundDiv(27000×6,30) + 0×(8500−5800) = 5400"
+    }
+   ]
+  },
+  {
+   "id": "cost-32",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、中间又进过别的货：只能改最近一次；先进的那次被拒，后进的那次能改",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 5,
+      "unit_cost_fen": 6000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 5,
+        "amount_fen": 30000,
+        "list_amount_fen": 30000,
+        "cogs_fen": 0,
+        "value_delta_fen": 30000,
+        "cost_missing": false,
+        "unit_cost_fen": 6000
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 88000,
+       "c": 6000,
+       "k": true,
+       "u": 5867
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "error": "invalid"
+     },
+     "calc": "第 0 步不是最近一次带进价的进货：拒 invalid"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 1,
+      "unit_cost_fen": 7000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 5,
+        "amount_fen": 35000,
+        "list_amount_fen": 35000,
+        "cogs_fen": 0,
+        "value_delta_fen": 35000,
+        "cost_missing": false,
+        "unit_cost_fen": 7000
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -5,
+        "amount_fen": -30000,
+        "list_amount_fen": -30000,
+        "cogs_fen": 0,
+        "value_delta_fen": -30000,
+        "cost_missing": false,
+        "unit_cost_fen": 6000,
+        "reverses_step": 1
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 93000,
+       "c": 7000,
+       "k": true,
+       "u": 6200
+      }
+     },
+     "calc": "最近一次：入账前库存 10、进价已知 → Q0 = 15。n=5，T_old=30000，T_new=5×7000=35000，ΔT=5000，Q0=15，b_new=roundDiv(35000,5)=7000；q=15，v=88000 → 目标货值 93000（v + roundDiv(5000×15,15)），cost_adjust = 93000 − (88000 + 5000) = 0；S=0，F=0，补记 P = roundDiv(5000×0,15) + 0×(7000−6000) = 0"
+    }
+   ]
+  },
+  {
+   "id": "cost-33",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、整箱：进 5 箱 × 48.00（1 箱 = 24 罐），卖 30 罐，每箱改成 54.00 → 每罐 2.25，补记 7.50",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 24,
+      "pack_count": 5,
+      "unit_cost_fen": 4800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 120,
+        "amount_fen": 24000,
+        "list_amount_fen": 24000,
+        "cogs_fen": 0,
+        "value_delta_fen": 24000,
+        "cost_missing": false,
+        "unit_cost_fen": 4800
+       }
+      ],
+      "state": {
+       "q": 120,
+       "v": 24000,
+       "c": 200,
+       "k": true,
+       "u": 200
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 30,
+      "amount_fen": 9000,
+      "list_amount_fen": 9000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -30,
+        "amount_fen": 9000,
+        "list_amount_fen": 9000,
+        "cogs_fen": 6000,
+        "value_delta_fen": -6000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 90,
+       "v": 18000,
+       "c": 200,
+       "k": true,
+       "u": 200
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 5400
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 120,
+        "amount_fen": 27000,
+        "list_amount_fen": 27000,
+        "cogs_fen": 0,
+        "value_delta_fen": 27000,
+        "cost_missing": false,
+        "unit_cost_fen": 5400
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -120,
+        "amount_fen": -24000,
+        "list_amount_fen": -24000,
+        "cogs_fen": 0,
+        "value_delta_fen": -24000,
+        "cost_missing": false,
+        "unit_cost_fen": 4800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -750,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 750,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 90,
+       "v": 20250,
+       "c": 225,
+       "k": true,
+       "u": 225
+      }
+     },
+     "calc": "新单价的口径同进货（每箱）。n=120，T_old=24000，T_new=5×5400=27000，ΔT=3000，Q0=120，b_new=roundDiv(27000,120)=225；q=90，v=18000 → 目标货值 20250（v + roundDiv(3000×90,120)），cost_adjust = 20250 − (18000 + 3000) = -750；S=30，F=0，补记 P = roundDiv(3000×30,120) + 0×(225−200) = 750"
+    }
+   ]
+  },
+  {
+   "id": "cost-34",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、改低、舍入恰好一半远离零：1 件 4 个共 0.10，卖 3 个，这一件改成 0.08",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 4,
+      "pack_count": 1,
+      "unit_cost_fen": 10
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 4,
+        "amount_fen": 10,
+        "list_amount_fen": 10,
+        "cogs_fen": 0,
+        "value_delta_fen": 10,
+        "cost_missing": false,
+        "unit_cost_fen": 10
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 10,
+       "c": 3,
+       "k": true,
+       "u": 3
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 3,
+      "amount_fen": 300,
+      "list_amount_fen": 300
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -3,
+        "amount_fen": 300,
+        "list_amount_fen": 300,
+        "cogs_fen": 8,
+        "value_delta_fen": -8,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 1,
+       "v": 2,
+       "c": 3,
+       "k": true,
+       "u": 2
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 4,
+        "amount_fen": 8,
+        "list_amount_fen": 8,
+        "cogs_fen": 0,
+        "value_delta_fen": 8,
+        "cost_missing": false,
+        "unit_cost_fen": 8
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -4,
+        "amount_fen": -10,
+        "list_amount_fen": -10,
+        "cogs_fen": 0,
+        "value_delta_fen": -10,
+        "cost_missing": false,
+        "unit_cost_fen": 10,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 1,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": -1,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 1,
+       "v": 1,
+       "c": 2,
+       "k": true,
+       "u": 1
+      }
+     },
+     "calc": "roundDiv(−2×1, 4) = −1（−0.5 远离零），roundDiv(−2×3, 4) = −2（−1.5 远离零）。n=4，T_old=10，T_new=1×8=8，ΔT=-2，Q0=4，b_new=roundDiv(8,4)=2；q=1，v=2 → 目标货值 1（v + roundDiv(-2×1,4)），cost_adjust = 1 − (2 + -2) = 1；S=3，F=0，补记 P = roundDiv(-2×3,4) + 0×(2−3) = -2。【两份不各自舍入】已卖出的份额 = 合计 roundDiv(−2×4,4) = −2 减去库存那份 roundDiv(−2×1,4) = −1（−0.5 远离零），即补记 −1，不是 roundDiv(−2×3,4) = −2；货值变动加补记正好是 ΔT = −2"
+    }
+   ]
+  },
+  {
+   "id": "cost-35",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、改低：进 7 个 × 1.00，卖 2 个，改成 0.67 → 补记为负（成本多算了，退回来）",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 7,
+      "unit_cost_fen": 100
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 7,
+        "amount_fen": 700,
+        "list_amount_fen": 700,
+        "cogs_fen": 0,
+        "value_delta_fen": 700,
+        "cost_missing": false,
+        "unit_cost_fen": 100
+       }
+      ],
+      "state": {
+       "q": 7,
+       "v": 700,
+       "c": 100,
+       "k": true,
+       "u": 100
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 2,
+      "amount_fen": 600,
+      "list_amount_fen": 600
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -2,
+        "amount_fen": 600,
+        "list_amount_fen": 600,
+        "cogs_fen": 200,
+        "value_delta_fen": -200,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 5,
+       "v": 500,
+       "c": 100,
+       "k": true,
+       "u": 100
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 67
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 7,
+        "amount_fen": 469,
+        "list_amount_fen": 469,
+        "cogs_fen": 0,
+        "value_delta_fen": 469,
+        "cost_missing": false,
+        "unit_cost_fen": 67
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -7,
+        "amount_fen": -700,
+        "list_amount_fen": -700,
+        "cogs_fen": 0,
+        "value_delta_fen": -700,
+        "cost_missing": false,
+        "unit_cost_fen": 100,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 66,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": -66,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 5,
+       "v": 335,
+       "c": 67,
+       "k": true,
+       "u": 67
+      }
+     },
+     "calc": "改低：ΔT < 0，补记行的 cogs 为负，「赚了」变多。n=7，T_old=700，T_new=7×67=469，ΔT=-231，Q0=7，b_new=roundDiv(469,7)=67；q=5，v=500 → 目标货值 335（v + roundDiv(-231×5,7)），cost_adjust = 335 − (500 + -231) = 66；S=2，F=0，补记 P = roundDiv(-231×2,7) + 0×(67−100) = -66"
+    }
+   ]
+  },
+  {
+   "id": "cost-36",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、库存为负：进 10 个 × 58.00，卖 12 个，改成 85.00 → 货值 = q × b_new",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 12,
+      "amount_fen": 120000,
+      "list_amount_fen": 120000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -12,
+        "amount_fen": 120000,
+        "list_amount_fen": 120000,
+        "cogs_fen": 69600,
+        "value_delta_fen": -69600,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": -2,
+       "v": -11600,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -32400,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 32400,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": -2,
+       "v": -17000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "库存 ≤ 0：货值归到 q × b_new（I3），c = b_new。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=-2，v=-11600 → 目标货值 -17000（q × b_new = -2×8500），cost_adjust = -17000 − (-11600 + 27000) = -32400；S=12，F=0，补记 P = roundDiv(27000×12,10) + 0×(8500−5800) = 32400"
+    }
+   ]
+  },
+  {
+   "id": "cost-37",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、先卖后第一次进货：卖 3 个（没进价）→ 进 10 个 × 58.00（当场补记 3 × 58）→ 改成 85.00，当场补记过的 3 个也按新价补差",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 3,
+      "amount_fen": 30000,
+      "list_amount_fen": 30000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -3,
+        "amount_fen": 30000,
+        "list_amount_fen": 30000,
+        "cogs_fen": 0,
+        "value_delta_fen": 0,
+        "cost_missing": true
+       }
+      ],
+      "state": {
+       "q": -3,
+       "v": 0,
+       "c": null,
+       "k": false,
+       "u": null
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -17400,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 30000,
+        "list_amount_fen": 0,
+        "cogs_fen": 17400,
+        "value_delta_fen": 0,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "covers_steps": [
+         0
+        ]
+       }
+      ],
+      "state": {
+       "q": 7,
+       "v": 40600,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 1,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 1
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -8100,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 8100,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 7,
+       "v": 59500,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "入账前进价未知：Q0 = n；F = 3。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=7，v=40600 → 目标货值 59500（v + roundDiv(27000×7,10)），cost_adjust = 59500 − (40600 + 27000) = -8100；S=0，F=3，补记 P = roundDiv(27000×0,10) + 3×(8500−5800) = 8100"
+    }
+   ]
+  },
+  {
+   "id": "cost-38",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、目标行是期初：期初 10 个 × 2.00，卖 4 个，改成 2.50",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "opening",
+      "counted_qty": 10,
+      "unit_cost_fen": 200
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "opening",
+        "qty_delta": 10,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 2000,
+        "cost_missing": false,
+        "unit_cost_fen": 200
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 2000,
+       "c": 200,
+       "k": true,
+       "u": 200
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 4,
+      "amount_fen": 1200,
+      "list_amount_fen": 1200
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -4,
+        "amount_fen": 1200,
+        "list_amount_fen": 1200,
+        "cogs_fen": 800,
+        "value_delta_fen": -800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 6,
+       "v": 1200,
+       "c": 200,
+       "k": true,
+       "u": 200
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 250
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "opening",
+        "qty_delta": 10,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 2500,
+        "cost_missing": false,
+        "unit_cost_fen": 250
+       },
+       {
+        "type": "opening",
+        "qty_delta": -10,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -2000,
+        "cost_missing": false,
+        "unit_cost_fen": 200,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -200,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 6,
+       "v": 1500,
+       "c": 250,
+       "k": true,
+       "u": 250
+      }
+     },
+     "calc": "期初：每个货正好差 b_new − b_old。期初 N=10，b_old=200，b_new=250，每个货差 50；q=6，v=1200 → 目标货值 1500（v + roundDiv(50×6,1)），cost_adjust = 1500 − (1200 + 500) = -200；S=4，F=0，补记 P = roundDiv(50×4,1) + 0×(250−200) = 200"
+    }
+   ]
+  },
+  {
+   "id": "cost-39",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、改成 0（赠品）：进 10 个 × 58.00，卖 4 个，改成 0 → 货值 0，已卖的成本全部退回",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 4,
+      "amount_fen": 40000,
+      "list_amount_fen": 40000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -4,
+        "amount_fen": 40000,
+        "list_amount_fen": 40000,
+        "cogs_fen": 23200,
+        "value_delta_fen": -23200,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 6,
+       "v": 34800,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 0
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 0,
+        "cost_missing": false,
+        "unit_cost_fen": 0
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 23200,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": -23200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 6,
+       "v": 0,
+       "c": 0,
+       "k": true,
+       "u": 0
+      }
+     },
+     "calc": "新单价 0 合法。n=10，T_old=58000，T_new=10×0=0，ΔT=-58000，Q0=10，b_new=roundDiv(0,10)=0；q=6，v=34800 → 目标货值 0（v + roundDiv(-58000×6,10)），cost_adjust = 0 − (34800 + -58000) = 23200；S=4，F=0，补记 P = roundDiv(-58000×4,10) + 0×(0−5800) = -23200"
+    }
+   ]
+  },
+  {
+   "id": "cost-40",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、改过去再改回来：进 10 个 × 58.00，卖 6 个，改成 85.00，再改回 58.00 → 货值、平均进价复原，两次补记正好抵消",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 34800,
+        "value_delta_fen": -34800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 23200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -16200,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 16200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 34000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=4，v=23200 → 目标货值 34000（v + roundDiv(27000×4,10)），cost_adjust = 34000 − (23200 + 27000) = -16200；S=6，F=0，补记 P = roundDiv(27000×6,10) + 0×(8500−5800) = 16200"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 2,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -85000,
+        "list_amount_fen": -85000,
+        "cogs_fen": 0,
+        "value_delta_fen": -85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500,
+        "reverses_step": 2
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 16200,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": -16200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 23200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "第二次的目标行是第一次的新行；Q0、S 仍从最初那一行（第 0 步）算。n=10，T_old=85000，T_new=10×5800=58000，ΔT=-27000，Q0=10，b_new=roundDiv(58000,10)=5800；q=4，v=34000 → 目标货值 23200（v + roundDiv(-27000×4,10)），cost_adjust = 23200 − (34000 + -27000) = 16200；S=6，F=0，补记 P = roundDiv(-27000×6,10) + 0×(5800−8500) = -16200"
+    }
+   ]
+  },
+  {
+   "id": "cost-41",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、之后盘点过：进 10 个 × 58.00，盘点数到 8，卖 3 个，改成 85.00 → 盘亏分走的差价进调整，不进补记",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "count",
+      "counted_qty": 8
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "count",
+        "qty_delta": -2,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 11600,
+        "value_delta_fen": -11600,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 8,
+       "v": 46400,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 3,
+      "amount_fen": 30000,
+      "list_amount_fen": 30000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -3,
+        "amount_fen": 30000,
+        "list_amount_fen": 30000,
+        "cogs_fen": 17400,
+        "value_delta_fen": -17400,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 5,
+       "v": 29000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -13500,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 8100,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 5,
+       "v": 42500,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "之后盘点过照样能改；补记只算卖出的 3 个。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=5，v=29000 → 目标货值 42500（v + roundDiv(27000×5,10)），cost_adjust = 42500 − (29000 + 27000) = -13500；S=3，F=0，补记 P = roundDiv(27000×3,10) + 0×(8500−5800) = 8100"
+    }
+   ]
+  },
+  {
+   "id": "cost-42",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、S 只算未撤销的卖出：进 10 个 × 58.00，卖 6 个，卖 2 个，撤销卖 6 个的那笔，改成 85.00",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 34800,
+        "value_delta_fen": -34800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 23200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 2,
+      "amount_fen": 20000,
+      "list_amount_fen": 20000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -2,
+        "amount_fen": 20000,
+        "list_amount_fen": 20000,
+        "cogs_fen": 11600,
+        "value_delta_fen": -11600,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 2,
+       "v": 11600,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "void",
+      "target_step": 1
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": 6,
+        "amount_fen": -60000,
+        "list_amount_fen": -60000,
+        "cogs_fen": -34800,
+        "value_delta_fen": 34800,
+        "cost_missing": false,
+        "reverses_step": 1
+       }
+      ],
+      "state": {
+       "q": 8,
+       "v": 46400,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -5400,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 5400,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 8,
+       "v": 68000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "撤销过的卖出不补记。n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=8，v=46400 → 目标货值 68000（v + roundDiv(27000×8,10)），cost_adjust = 68000 − (46400 + 27000) = -5400；S=2，F=0，补记 P = roundDiv(27000×2,10) + 0×(8500−5800) = 5400"
+    }
+   ]
+  },
+  {
+   "id": "cost-43",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价之后的撤销：被取代的原进货再撤无操作；撤销新行 = 撤掉按新价的整笔进货，已记的调整和补记不冲",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 34800,
+        "value_delta_fen": -34800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 23200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -16200,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 16200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 4,
+       "v": 34000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "n=10，T_old=58000，T_new=10×8500=85000，ΔT=27000，Q0=10，b_new=roundDiv(85000,10)=8500；q=4，v=23200 → 目标货值 34000（v + roundDiv(27000×4,10)），cost_adjust = 34000 − (23200 + 27000) = -16200；S=6，F=0，补记 P = roundDiv(27000×6,10) + 0×(8500−5800) = 16200"
+    },
+    {
+     "action": {
+      "type": "void",
+      "target_step": 0
+     },
+     "expect": {
+      "entries": [],
+      "state": {
+       "q": 4,
+       "v": 34000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "被取代的行已经是撤销状态：无操作，不产生流水"
+    },
+    {
+     "action": {
+      "type": "void",
+      "target_step": 2
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -85000,
+        "list_amount_fen": -85000,
+        "cogs_fen": 0,
+        "value_delta_fen": -85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500,
+        "reverses_step": 2
+       }
+      ],
+      "state": {
+       "q": -6,
+       "v": -51000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "撤销新行：减 10 个、减 850.00；q = −6，v = 340 − 850 = −510 = q × c，不用归位"
+    }
+   ]
+  },
+  {
+   "id": "cost-44",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价封顶、盘盈后卖光：进 10 个 × 58.00，盘点数到 15，卖 15 个，改成 85.00 → 补记只算这批的 10 个（270.00），不是 15 个",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 58000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "count",
+      "counted_qty": 15
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "count",
+        "qty_delta": 5,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": -29000,
+        "value_delta_fen": 29000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 87000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 15,
+      "amount_fen": 150000,
+      "list_amount_fen": 150000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -15,
+        "amount_fen": 150000,
+        "list_amount_fen": 150000,
+        "cogs_fen": 87000,
+        "value_delta_fen": -87000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 0,
+       "v": 0,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 0,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 0
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -27000,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 27000,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 0,
+       "v": 0,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "ΔT=27000，Q0=10；q=0，S=15，q+S=15 > Q0 → 封顶：库存 ≤ 0，S'=Q0−q=10；目标货值 0；补记 P = roundDiv(27000×10,10) = 27000（不封顶会是 40500，比这次进货的差价还多）；cost_adjust = 0 − (0 + 27000) = −27000"
+    }
+   ]
+  },
+  {
+   "id": "cost-45",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价封顶、库存里混进别的货：进 10 个 × 85.00，卖 8 个，进 10 个 × 58.00，撤销那笔卖 8 个，卖 5 个，把第二次进货改成 85.00 → 只动 12 个货的钱（库存和已卖出的按比例分）",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 85000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 8,
+      "amount_fen": 80000,
+      "list_amount_fen": 80000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -8,
+        "amount_fen": 80000,
+        "list_amount_fen": 80000,
+        "cogs_fen": 68000,
+        "value_delta_fen": -68000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 2,
+       "v": 17000,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 10,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 58000,
+        "list_amount_fen": 58000,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       }
+      ],
+      "state": {
+       "q": 12,
+       "v": 75000,
+       "c": 5800,
+       "k": true,
+       "u": 6250
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "void",
+      "target_step": 1
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": 8,
+        "amount_fen": -80000,
+        "list_amount_fen": -80000,
+        "cogs_fen": -68000,
+        "value_delta_fen": 68000,
+        "cost_missing": false,
+        "reverses_step": 1
+       }
+      ],
+      "state": {
+       "q": 20,
+       "v": 143000,
+       "c": 5800,
+       "k": true,
+       "u": 7150
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 5,
+      "amount_fen": 50000,
+      "list_amount_fen": 50000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -5,
+        "amount_fen": 50000,
+        "list_amount_fen": 50000,
+        "cogs_fen": 35750,
+        "value_delta_fen": -35750,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 107250,
+       "c": 5800,
+       "k": true,
+       "u": 7150
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 2,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 10,
+        "amount_fen": 85000,
+        "list_amount_fen": 85000,
+        "cogs_fen": 0,
+        "value_delta_fen": 85000,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -10,
+        "amount_fen": -58000,
+        "list_amount_fen": -58000,
+        "cogs_fen": 0,
+        "value_delta_fen": -58000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 2
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": -6750,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 6750,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 127500,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "ΔT=27000；第二次进货前库存 2 个且进价已知 → Q0=2+10=12；q=15，S=5，q+S=20 > 12 → 按比例缩：货值 + roundDiv(27000×12×15, 12×20) = +20250，补记 P = roundDiv(27000×12×5, 12×20) = 6750，合计正好 27000；cost_adjust = (134250−27000+20250) − 134250 = −6750。不封顶会动 27000×20/12 = 45000"
+    }
+   ]
+  },
+  {
+   "id": "cost-46",
+   "rules": [
+    "5.2-改进价"
+   ],
+   "title": "改进价、没填进价的期初之后第一次进货：期初 10 个没填进价，进 5 个 × 58.00，卖 6 个，改成 85.00 → 整个库存跟着新价走（封顶的 Q 含入账前的 10 个）",
+   "initial": {
+    "q": 0,
+    "v": 0,
+    "c": null,
+    "k": false,
+    "u": null
+   },
+   "steps": [
+    {
+     "action": {
+      "type": "opening",
+      "counted_qty": 10,
+      "unit_cost_fen": null
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "opening",
+        "qty_delta": 10,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 10,
+       "v": 0,
+       "c": null,
+       "k": false,
+       "u": null
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "stock_in",
+      "pack_qty": 1,
+      "pack_count": 5,
+      "unit_cost_fen": 5800
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 5,
+        "amount_fen": 29000,
+        "list_amount_fen": 29000,
+        "cogs_fen": 0,
+        "value_delta_fen": 29000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 58000,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 15,
+       "v": 87000,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "sale",
+      "pack_qty": 1,
+      "pack_count": 6,
+      "amount_fen": 60000,
+      "list_amount_fen": 60000
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "sale",
+        "qty_delta": -6,
+        "amount_fen": 60000,
+        "list_amount_fen": 60000,
+        "cogs_fen": 34800,
+        "value_delta_fen": -34800,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 9,
+       "v": 52200,
+       "c": 5800,
+       "k": true,
+       "u": 5800
+      }
+     },
+     "calc": "铺垫（同前面各组的规则）"
+    },
+    {
+     "action": {
+      "type": "reprice",
+      "target_step": 1,
+      "unit_cost_fen": 8500
+     },
+     "expect": {
+      "entries": [
+       {
+        "type": "stock_in",
+        "qty_delta": 5,
+        "amount_fen": 42500,
+        "list_amount_fen": 42500,
+        "cogs_fen": 0,
+        "value_delta_fen": 42500,
+        "cost_missing": false,
+        "unit_cost_fen": 8500
+       },
+       {
+        "type": "stock_in",
+        "qty_delta": -5,
+        "amount_fen": -29000,
+        "list_amount_fen": -29000,
+        "cogs_fen": 0,
+        "value_delta_fen": -29000,
+        "cost_missing": false,
+        "unit_cost_fen": 5800,
+        "reverses_step": 1
+       },
+       {
+        "type": "cost_adjust",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 0,
+        "value_delta_fen": 10800,
+        "cost_missing": false
+       },
+       {
+        "type": "cost_fix",
+        "qty_delta": 0,
+        "amount_fen": 0,
+        "list_amount_fen": 0,
+        "cogs_fen": 16200,
+        "value_delta_fen": 0,
+        "cost_missing": false
+       }
+      ],
+      "state": {
+       "q": 9,
+       "v": 76500,
+       "c": 8500,
+       "k": true,
+       "u": 8500
+      }
+     },
+     "calc": "进货时进价未知，这批的单价给全部 15 个定了价：den=Q0=n=5，封顶的 Q=n+入账前库存=15。ΔT=5×8500−29000=13500；q=9，S=6，q+S=15 ≤ Q 不缩：货值 + roundDiv(13500×9,5) = +24300 → 76500（9 × 85.00）；补记 P = roundDiv(13500×15,5) − 24300 = 16200（6 × 27.00）；cost_adjust = 76500 − (52200 + 13500) = 10800"
+    }
+   ]
   }
  ]
 }

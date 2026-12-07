@@ -194,7 +194,7 @@ export const scopeOfRole = (role: "family" | "cashier"): Scope => (role === "cas
  * 回给谁再按谁裁——家用发的过期期初带回 current.stock_qty，收银员拿同 id 同内容重发时不能看到。
  * current（stock_qty / stock_ver / qty_left / handle_ver / closed）全是账面库存和批次状态，收银员一律不给。
  */
-export function resultOut<R extends { id: string; status: string; code?: string; remap?: Record<string, string>; current?: Record<string, unknown>; replayed?: boolean }>(
+export function resultOut<R extends { id: string; status: string; code?: string; reason?: string; remap?: Record<string, string>; current?: Record<string, unknown>; replayed?: boolean }>(
   r: R,
   scope: Scope,
 ) {
@@ -202,6 +202,7 @@ export function resultOut<R extends { id: string; status: string; code?: string;
     id: r.id,
     status: r.status,
     ...(r.code !== undefined ? { code: r.code } : {}),
+    ...(r.reason !== undefined ? { reason: r.reason } : {}),
     ...(r.remap !== undefined ? { remap: r.remap } : {}),
     ...(r.current !== undefined && scope === "full_store" ? { current: r.current } : {}),
     ...(r.replayed !== undefined ? { replayed: r.replayed } : {}),

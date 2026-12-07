@@ -20,9 +20,16 @@ export interface LedgerContext extends ApplyContext {
   flags: Record<string, unknown>;
 }
 
-export class LedgerInvalid extends Error {}
-export function bad(msg: string): never {
-  throw new LedgerInvalid(msg);
+export class LedgerInvalid extends Error {
+  /** 给手机看的拒绝原因（契约 OpResult.reason）。只有 guarded 的调用方要了才带进结果（现在只有改进价，§4.3） */
+  readonly reason?: string;
+  constructor(msg: string, reason?: string) {
+    super(msg);
+    if (reason !== undefined) this.reason = reason;
+  }
+}
+export function bad(msg: string, reason?: string): never {
+  throw new LedgerInvalid(msg, reason);
 }
 
 type ProductRow = Selectable<Database["products"]>;
@@ -33,7 +40,7 @@ const withRemap = (remap: Remap) => {
 };
 
 /** 一个 op 一个内层 savepoint：可预检查的问题回滚这个 op 写过的行，返回 invalid（push.ts 留档） */
-export async function guarded(tx: StoreTx, remap: Remap, fn: () => Promise<Outcome | void>): Promise<Outcome> {
+export async function guarded(tx: StoreTx, remap: Remap, fn: () => Promise<Outcome | void>, o: { reasons?: boolean } = {}): Promise<Outcome> {
   await sql`SAVEPOINT ledger`.execute(tx.trx);
   try {
     const out = await fn();
@@ -43,7 +50,9 @@ export async function guarded(tx: StoreTx, remap: Remap, fn: () => Promise<Outco
     if (e instanceof LedgerInvalid || e instanceof CostError || e instanceof AllocationError) {
       await sql`ROLLBACK TO SAVEPOINT ledger`.execute(tx.trx);
       await sql`RELEASE SAVEPOINT ledger`.execute(tx.trx);
-      return { status: "rejected", code: "invalid", ...withRemap(remap) };
+      // 原因只在调用方要的时候带（reasons）：别的 op 的结果形状不变
+      const reason = o.reasons && e instanceof LedgerInvalid ? e.reason : undefined;
+      return { status: "rejected", code: "invalid", ...(reason !== undefined ? { reason } : {}), ...withRemap(remap) };
     }
     throw e;
   }
@@ -81,7 +90,7 @@ export async function missingSales(tx: StoreTx, pid: string): Promise<MissingSal
 
 export async function entryFree(tx: StoreTx, id: string) {
   const e = await tx.trx.selectFrom("entries").select("id").where("store_id", "=", tx.storeId).where("id", "=", id.toLowerCase()).executeTakeFirst();
-  if (e) bad(`entry_id ${id} 已被占用`);
+  if (e) bad(`entry_id ${id} 已被占用`, "id_taken");
 }
 
 /** 年份 0000：Postgres 的 date 存不下；op 本身存得下，按 payload 格式不对留档（§14 S05-4） */
@@ -105,6 +114,8 @@ export interface MainRow {
   packQty?: number | null;
   packCount?: number | null;
   expiryDate?: string | null;
+  /** 这一行自己的 flags（不给就用 op 的 flags）。改进价的新行在这里带 flags.reprice */
+  flags?: Record<string, unknown>;
 }
 
 /** 补偿行的 flags：op 的标记照抄，处理批次用的 lot_id / qty_left_before 不带（补偿行不是处理；onVoid 只在 expire_loss / supplier_return 上读这两个键，这里去掉只为留档干净，不是防线） */
@@ -123,9 +134,18 @@ function isLate(ctx: LedgerContext, prod: ProductRow, counted: boolean): boolean
  * 迟到的流水（isLate）在这里统一追加补偿行（cost.ts 的 settle → lateCompensateRaw），所以卖出、进货、撤销、扔掉 / 退货都走同一处；
  * 补偿行和主流水同一个 op、seq 相邻、occurred_at 相同，flags 多一个 late_before_count。
  * 返回这一步是否按迟到补偿了（卖出据此不扣批次，§14 S06-10），和主流水的 id（冲销行是派生 id，T6 记 lot_moves 用）。
+ * o.noLate：不参加迟到补偿、也不写 last_count_at（改进价：它依赖服务器现状，手机时钟偏慢时不能被补偿行抵消，§5.2、§5.6 第 4 条）。
+ * o.extra[i]：第 i 条（i ≥ 1）的展示字段；不给的照旧全空（改进价的冲销行要照抄目标行的件数、条码等，§3.3）。
  */
-export async function writeStep(tx: StoreTx, ctx: LedgerContext, prod: ProductRow, main: MainRow, rawStep: Step<string>, o: { counted?: boolean } = {}): Promise<{ late: boolean; mainId: string }> {
-  const late = isLate(ctx, prod, o.counted === true);
+export async function writeStep(
+  tx: StoreTx,
+  ctx: LedgerContext,
+  prod: ProductRow,
+  main: MainRow,
+  rawStep: Step<string>,
+  o: { counted?: boolean; noLate?: boolean; extra?: Array<Omit<MainRow, "id" | "batchId"> | undefined> } = {},
+): Promise<{ late: boolean; mainId: string }> {
+  const late = !o.noLate && isLate(ctx, prod, o.counted === true);
   // 范围检查在组合补偿之后（cost.ts 的 settle）：检查的是补偿后的最终状态和全部流水；越界抛 CostError → guarded 回滚并拒 invalid
   const step = settle(stateOf(prod), rawStep, late);
   let seq = await nextSeq(tx);
@@ -136,6 +156,7 @@ export async function writeStep(tx: StoreTx, ctx: LedgerContext, prod: ProductRo
     // 派生 id 可以事先算出来（同一台手机、或以后确认入账的被踢设备选的 op id）：撞上已有流水和主流水一样 rejected invalid，不让主键冲突变成 500
     if (derived) await entryFree(tx, id);
     if (i === 0) mainId = id;
+    const x = i === 0 ? main : o.extra?.[i];
     await tx.trx
       .insertInto("entries")
       .values({
@@ -147,11 +168,11 @@ export async function writeStep(tx: StoreTx, ctx: LedgerContext, prod: ProductRo
         type: d.type,
         reverses_entry_id: "reverses" in d ? (d.reverses as string) : null,
         product_id: prod.id,
-        barcode: i === 0 ? (main.barcode ?? null) : null,
-        name_snapshot: i === 0 ? (main.nameSnapshot ?? prod.name) : prod.name,
-        unit_name: i === 0 ? (main.unitName ?? null) : null,
-        pack_qty: i === 0 ? (main.packQty ?? null) : null,
-        pack_count: i === 0 ? (main.packCount ?? null) : null,
+        barcode: x?.barcode ?? null,
+        name_snapshot: x?.nameSnapshot ?? prod.name,
+        unit_name: x?.unitName ?? null,
+        pack_qty: x?.packQty ?? null,
+        pack_count: x?.packCount ?? null,
         qty_delta: Number(d.qty_delta),
         list_amount_fen: String(d.list_amount_fen),
         amount_fen: String(d.amount_fen),
@@ -159,11 +180,12 @@ export async function writeStep(tx: StoreTx, ctx: LedgerContext, prod: ProductRo
         cogs_fen: String(d.cogs_fen),
         value_delta_fen: String(d.value_delta_fen),
         cost_missing: d.cost_missing,
-        expiry_date: i === 0 ? (main.expiryDate ?? null) : null,
+        expiry_date: x?.expiryDate ?? null,
         device_id: ctx.deviceId,
         occurred_at: ctx.occurredAt,
         received_at: ctx.now,
-        flags: JSON.stringify("late" in d ? lateFlags(ctx.flags) : ctx.flags),
+        // 改进价的补记行（cost.ts 的 RepriceFixDraft）打 reprice_fix，和普通的成本补记区分开（§3.3）
+        flags: JSON.stringify("late" in d ? lateFlags(ctx.flags) : "repriceFix" in d ? { ...ctx.flags, reprice_fix: true } : (x?.flags ?? ctx.flags)),
         rev: await tx.nextRev(),
       } as never)
       .execute();

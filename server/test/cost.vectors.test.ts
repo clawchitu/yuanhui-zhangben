@@ -31,17 +31,21 @@ function toAction(a: Any, stepRows: number[][]): Action {
       return { type: a.type, qty: BigInt(a.qty) };
     case "void":
       return { type: "void", target: stepRows[a.target_step]![0]! };
+    case "reprice":
+      // 目标是那一步的主流水；那一步被拒、没有流水时给一个不存在的行号（照样被拒）
+      return { type: "reprice", target: stepRows[a.target_step]![0] ?? -1, unit_cost_fen: BigInt(a.unit_cost_fen) };
     default:
       throw new Error(`cost.json 里有不认识的动作 ${a.type}`);
   }
 }
 
 describe("cost.json", () => {
-  it("27 组，必过向量 8 组都在；有 u ≠ c 的盘盈（cost-27，§14 S05-8）", () => {
-    expect(cases.length).toBe(27);
+  it("46 组，必过向量 10 组都在；有 u ≠ c 的盘盈（cost-27，§14 S05-8）；改进价 19 组（cost-28–46，§14 H11）", () => {
+    expect(cases.length).toBe(46);
+    expect(cases.filter((c) => c.steps.some((s: Any) => s.action.type === "reprice")).map((c) => c.id)).toEqual(Array.from({ length: 19 }, (_, i) => `cost-${28 + i}`));
     const uc = cases.find((c) => c.id === "cost-27")!;
     expect([uc.initial.u !== uc.initial.c, uc.steps[0].action.type, uc.steps[0].expect.entries[0].value_delta_fen]).toEqual([true, "count", 2 * 4047]);
-    expect(cases.filter((c) => c.must_pass).map((c) => c.id)).toEqual(["cost-01", "cost-02", "cost-03", "cost-04", "cost-05", "cost-06", "cost-19", "cost-21"]);
+    expect(cases.filter((c) => c.must_pass).map((c) => c.id)).toEqual(["cost-01", "cost-02", "cost-03", "cost-04", "cost-05", "cost-06", "cost-19", "cost-21", "cost-28", "cost-31"]);
   });
   for (const c of cases) {
     it(`${c.id}${c.must_pass ? "（必过）" : ""}：${c.title}`, () => {
@@ -143,17 +147,57 @@ const actionArb: fc.Arbitrary<Action> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ type: fc.constant("count" as const), counted_qty: big0(0, 300) }) },
   { weight: 1, arbitrary: fc.record({ type: fc.constantFrom("expire_loss" as const, "supplier_return" as const), qty: big0(0, 60) }) },
   { weight: 3, arbitrary: fc.record({ type: fc.constant("void" as const), target: fc.nat(80) }) },
+  // 改进价（H11）：run 里把 target 换成「最近一次带进价的进货 / 期初」（多数）或任意一行（少数，应当被拒）
+  { weight: 3, arbitrary: fc.record({ type: fc.constant("reprice" as const), target: fc.nat(80), unit_cost_fen: big0(0, 50_000) }) },
 );
 
+it("改价动的钱不超过这批货的差价，差 1 分也不行：进 1 件（2 个）× 1.00，卖 1 个，改成 1.01 / 0.99（库存和已卖出的各摊 0.5 分）", () => {
+  for (const [unit, total] of [[101n, 1n], [99n, -1n]] as const) {
+    const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
+    l.apply({ type: "stock_in", pack_qty: 2n, pack_count: 1n, unit_cost_fen: 100n });
+    l.apply({ type: "sale", pack_qty: 1n, pack_count: 1n, amount_fen: 100n, list_amount_fen: 100n });
+    const before = l.state.v;
+    const rows = l.apply({ type: "reprice", target: 0, unit_cost_fen: unit });
+    const fix = rows.map((i) => l.rows[i]!).find((r) => r.type === "cost_fix");
+    expect(l.state.v - before + (fix?.cogs_fen ?? 0n)).toBe(total);
+  }
+});
+
+it("没填进价的期初之后第一次进货改价：整个库存跟着新价走（封顶的 Q 含入账前的货）", () => {
+  const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
+  l.apply({ type: "opening", counted_qty: 10n, unit_cost_fen: null });
+  l.apply({ type: "stock_in", pack_qty: 1n, pack_count: 5n, unit_cost_fen: 5800n });
+  l.apply({ type: "reprice", target: 1, unit_cost_fen: 8500n });
+  expect(l.state.v).toBe(127500n);
+});
+
+let repriceApplied = 0;
+let repriceCapped = 0;
 /** 随机序列：撤销的目标在已有的行里取模；CostError（进货 0 个、撤销自动行）要求什么都不改 */
 function run(initial: CostState, actions: Action[]) {
   const l = new MemLedger(initial);
   let wasKnown = initial.k;
   for (const a0 of actions) {
-    const a = a0.type === "void" ? { ...a0, target: l.rows.length ? a0.target % l.rows.length : 0 } : a0;
+    const anyRow = (t: number) => (l.rows.length ? t % l.rows.length : 0);
+    const a = a0.type === "void" ? { ...a0, target: anyRow(a0.target) } : a0.type === "reprice" ? { ...a0, target: a0.target % 5 === 0 ? anyRow(a0.target) : (l.repriceTarget() ?? 0) } : a0;
     const before = { state: l.state, n: l.rows.length };
+    const tr = a.type === "reprice" ? l.rows[a.target] : undefined;
+    const fixedBefore = tr && tr.unit_cost_fen !== null && (tr.type === "stock_in" || tr.type === "opening") && tr.reverses === null && !tr.voided ? l.repriceFacts(tr, a.type === "reprice" ? a.unit_cost_fen : 0n).fixedQty : 0n;
     try {
-      l.apply(a);
+      const rows = l.apply(a);
+      // 封顶（§5.2）：库存为正时，改一次价动的钱（货值变动 + 补记）不超过这批货的差价 |ΔT|，当场补记过的那 F 个另算
+      if (a.type === "reprice" && before.state.q > 0n) {
+        const abs = (x: bigint) => (x < 0n ? -x : x);
+        const [main, rev] = [l.rows[rows[0]!]!, l.rows[rows[1]!]!];
+        const dT = main.value_delta_fen + rev.value_delta_fen;
+        const fix = rows.map((r) => l.rows[r]!).find((r) => r.type === "cost_fix");
+        const dB = abs(l.state.c! - before.state.c!);
+        // 上限：进货是 |ΔT| × Q / den（进价已知时 Q = den，就是 |ΔT|；进价未知时这批的价给整个库存定了价，Q > den）；期初是 N × |Δb| = |ΔT|
+        const ff = l.repriceFacts(main, a.unit_cost_fen);
+        const limit = main.type === "stock_in" ? roundDiv(abs(dT) * ff.capQty, ff.poolQty) : abs(dT);
+        expect(abs(l.state.v - before.state.v) + abs(fix?.cogs_fen ?? 0n) <= limit + fixedBefore * dB, `改进价动的钱超过这批货的差价：ΔT=${dT}`).toBe(true);
+        if (before.state.q + ff.soldAfter > (main.type === "stock_in" ? ff.capQty : main.units!)) repriceCapped += 1;
+      }
     } catch (e) {
       if (!(e instanceof CostError)) throw e;
       expect(l.state).toEqual(before.state);
@@ -163,6 +207,9 @@ function run(initial: CostState, actions: Action[]) {
     // k 只增不减
     if (wasKnown) expect(l.state.k).toBe(true);
     wasKnown = l.state.k;
+    // 平均进价不为负：库存为正时货值 ≥ 0（I3 的一半，这里再钉一次）
+    if (l.state.q > 0n) expect(l.state.v >= 0n).toBe(true);
+    if (a.type === "reprice" && l.rows.length > before.n) repriceApplied += 1;
   }
   return l;
 }
@@ -199,6 +246,96 @@ describe("性质测试（fast-check）", () => {
         if (s0.k && s0.q - n > 0n) expect(l.state.v).toBe(s0.v);
       }),
       { numRuns: 500 },
+    );
+  });
+});
+
+describe("改进价的性质（§5.2「改进价」，§14 H11）", () => {
+  const cogs = (l: MemLedger) => l.rows.reduce((x, r) => x + r.cogs_fen, 0n);
+  it("随机序列里改进价真的发生过（生成器没有退化）", () => {
+    fc.assert(fc.property(initialArb, fc.array(actionArb, { minLength: 1, maxLength: 60 }), (init, actions) => void run(init, actions)), { numRuns: 300 });
+    expect(repriceApplied).toBeGreaterThan(200);
+    expect(repriceCapped, "随机序列里要出过封顶生效的改价").toBeGreaterThan(20);
+  });
+
+  it("改成和原来一样的价：拒绝，什么都不改；不是最近一次的：拒绝", () => {
+    fc.assert(
+      fc.property(initialArb, fc.array(actionArb, { maxLength: 40 }), (init, actions) => {
+        const l = run(init, actions);
+        const t = l.repriceTarget();
+        fc.pre(t !== null);
+        expectRejected(l, { type: "reprice", target: t!, unit_cost_fen: l.rows[t!]!.unit_cost_fen! });
+        for (const r of l.rows) if (r.idx !== t) expectRejected(l, { type: "reprice", target: r.idx, unit_cost_fen: 12_345n });
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it("改过去再改回来：累计成本逐分复原；库存为正且中途货值没有被压到 0 时货值也逐分复原；数量不变", () => {
+    let restored = 0;
+    fc.assert(
+      fc.property(initialArb, fc.array(actionArb, { maxLength: 40 }), big0(0, 50_000), (init, actions, b) => {
+        const l = run(init, actions);
+        const t = l.repriceTarget();
+        fc.pre(t !== null && l.rows[t]!.unit_cost_fen !== b);
+        const old = l.rows[t!]!.unit_cost_fen!;
+        const s0 = l.state;
+        const c0 = cogs(l);
+        let mid: number;
+        try {
+          mid = l.apply({ type: "reprice", target: t!, unit_cost_fen: b })[0]!;
+        } catch (e) {
+          if (e instanceof CostError) return; // 件数 × 新价超上限
+          throw e;
+        }
+        const s1 = l.state;
+        expect(s1.q).toBe(s0.q);
+        l.apply({ type: "reprice", target: mid, unit_cost_fen: old });
+        assertLedger(l.initial, l.state, l.rows);
+        expect(cogs(l)).toBe(c0);
+        expect(l.state.q).toBe(s0.q);
+        if (s0.q > 0n && s1.v > 0n) {
+          expect(l.state.v).toBe(s0.v);
+          restored += 1;
+        }
+      }),
+      { numRuns: 500 },
+    );
+    expect(restored).toBeGreaterThan(50);
+  });
+
+  it("进货之后只有卖出（没卖超）：改价后的货值、累计成本 = 一开始就按正确的价进货再同样卖一遍，误差不超过卖出的笔数（分）；数量相同，没卖空时最近进价也相同", () => {
+    fc.assert(
+      fc.property(big0(1, 12), big0(1, 40), big0(0, 50_000), big0(0, 50_000), fc.array(big0(1, 30), { maxLength: 12 }), (packQty, count, wrong, right, sales) => {
+        fc.pre(wrong !== right);
+        const play = (unit: bigint) => {
+          const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
+          const [main] = l.apply({ type: "stock_in", pack_qty: packQty, pack_count: count, unit_cost_fen: unit });
+          let left = packQty * count;
+          let n = 0n;
+          for (const x of sales) {
+            const take = x < left ? x : left;
+            if (take === 0n) break;
+            l.apply({ type: "sale", pack_qty: 1n, pack_count: take, amount_fen: 100n, list_amount_fen: 100n });
+            left -= take;
+            n += 1n;
+          }
+          return { l, main: main!, n };
+        };
+        const a = play(wrong);
+        a.l.apply({ type: "reprice", target: a.main, unit_cost_fen: right });
+        assertLedger(a.l.initial, a.l.state, a.l.rows);
+        const b = play(right);
+        const abs = (x: bigint) => (x < 0n ? -x : x);
+        expect(a.l.state.q).toBe(b.l.state.q);
+        // 没卖空：最近进价两边相同。卖空了的不比：重放时 c 是卖空那一刻的平均价，改价后 c 一律是新价折到每个的数（§5.2）
+        if (a.l.state.q > 0n) expect(a.l.state.c).toBe(b.l.state.c);
+        expect(abs(a.l.state.v - b.l.state.v) <= a.n + 1n, `货值 ${a.l.state.v} 对 ${b.l.state.v}`).toBe(true);
+        expect(abs(cogs(a.l) - cogs(b.l)) <= a.n + 1n, `成本 ${cogs(a.l)} 对 ${cogs(b.l)}`).toBe(true);
+        // 全卖完：货值两边都是 0，差价全进了成本
+        if (a.l.state.q === 0n) expect([a.l.state.v, b.l.state.v]).toEqual([0n, 0n]);
+      }),
+      { numRuns: 1000 },
     );
   });
 });
@@ -281,6 +418,7 @@ describe("列范围的性质测试：贴着列上限的状态 + §5.0 上限内�
     fc.record({ type: fc.constant("count" as const), counted_qty: fc.bigInt({ min: 0n, max: 9_999_999n }) }),
     fc.record({ type: fc.constantFrom("expire_loss" as const, "supplier_return" as const), qty: fc.bigInt({ min: 0n, max: 9_999_999n }) }),
     fc.record({ type: fc.constant("void" as const), target: fc.nat(40) }),
+    fc.record({ type: fc.constant("reprice" as const), target: fc.nat(40), unit_cost_fen: fc.bigInt({ min: 0n, max: 99_999_999n }) }),
   );
 
   it("（1,000 组）每一步要么成功且所有列都存得下，要么整步拒 invalid、什么都不改；两种结果都真的出现了", () => {
@@ -290,7 +428,7 @@ describe("列范围的性质测试：贴着列上限的状态 + §5.0 上限内�
       fc.property(initialNear, fc.array(limitActionArb, { minLength: 1, maxLength: 20 }), (init, actions) => {
         const l = new MemLedger(init);
         for (const a0 of actions) {
-          const a = a0.type === "void" ? { ...a0, target: l.rows.length ? a0.target % l.rows.length : 0 } : a0;
+          const a = a0.type === "void" ? { ...a0, target: l.rows.length ? a0.target % l.rows.length : 0 } : a0.type === "reprice" ? { ...a0, target: l.repriceTarget() ?? 0 } : a0;
           const before = { state: l.state, rows: structuredClone(l.rows) };
           try {
             l.apply(a);

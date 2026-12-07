@@ -239,6 +239,29 @@
                           "minimum": 0
                         }
                       }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "target_step",
+                        "unit_cost_fen"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "reprice"
+                        },
+                        "target_step": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "unit_cost_fen": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "description": "改进价（§5.2、§14 H11）：把第 target_step 步的主流水（进货 / 带进价的期初，或上一次改价的新行）的单价改成 unit_cost_fen"
                     }
                   ]
                 },
