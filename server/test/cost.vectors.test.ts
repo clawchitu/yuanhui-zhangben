@@ -171,7 +171,7 @@ it("没填进价的期初之后第一次进货改价：整个库存跟着新价�
   expect(l.state.v).toBe(127500n);
 });
 
-it("封顶性质的上限里，当场补记过的那 F 个按这批货的新旧单价差算（反例：数 2、卖 1、进 1 个 × 0.01、期初 0 个 × 0.02 再撤销、改成 0.02）", () => {
+it("先卖后补记过的货改进价：补记按这批货的新旧单价差算，不看最近进价（反例：数 2、卖 1、进 1 个 × 0.01、期初 0 个 × 0.02 再撤销、改成 0.02）", () => {
   const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
   l.apply({ type: "count", counted_qty: 2n });
   l.apply({ type: "sale", pack_qty: 1n, pack_count: 1n, amount_fen: 0n, list_amount_fen: 0n });
@@ -233,6 +233,18 @@ function run(initial: CostState, actions: Action[]) {
 }
 
 describe("性质测试（fast-check）", () => {
+  it("CI 撞到过的反例（seed -864919218）走一遍随机序列的全部检查：封顶上限不误报", () => {
+    // 目标行之后撤销过一次期初，最近进价停在 0.02；上限里 F 那一项要按这批货的新旧单价差（0.01）算
+    run({ q: 0n, v: 0n, c: null, k: false }, [
+      { type: "count", counted_qty: 2n },
+      { type: "sale", pack_qty: 1n, pack_count: 1n, amount_fen: 0n, list_amount_fen: 0n },
+      { type: "stock_in", pack_qty: 1n, pack_count: 1n, unit_cost_fen: 1n },
+      { type: "opening", counted_qty: 0n, unit_cost_fen: 2n },
+      { type: "sale", pack_qty: 1n, pack_count: 0n, amount_fen: 0n, list_amount_fen: 0n },
+      { type: "void", target: 54 },
+      { type: "reprice", target: 76, unit_cost_fen: 2n },
+    ]);
+  });
   it("随机动作序列（500 组）：每一步之后 I1、I2、I3 和冲销 / 补记的结构性质都成立，k 只增不减", () => {
     fc.assert(
       fc.property(initialArb, fc.array(actionArb, { minLength: 1, maxLength: 60 }), (init, actions) => {
