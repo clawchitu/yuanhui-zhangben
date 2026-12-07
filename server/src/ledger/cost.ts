@@ -282,7 +282,7 @@ export interface RepriceFacts {
  * 封顶：Q = 进货的 Q0 / 期初数到的数 N。q + S > Q 时（库存里混进了别的货）q、S 按比例缩到合计 Q：
  * q' = Q × q / (q + S)，S' = Q × S / (q + S)（q ≤ 0 时 S' = Q − q）；否则 q' = q，S' = S。
  * - 货值：q > 0 → max(0, v + roundDiv(num × q', den))；q ≤ 0 → q × b_new（I3）。c = b_new，q、k 不变。
- * - 补记 P = roundDiv(num × S', den) + F × (b_new − b_old)，记在一条 cost_fix 的 cogs_fen 上（amount、value_delta 为 0）。
+ * - 补记 P = [roundDiv(num × (q' + S'), den) − roundDiv(num × q', den)] + F × (b_new − b_old)（q ≤ 0 时方括号里是 roundDiv(num × S', den)），记在一条 cost_fix 的 cogs_fen 上（amount、value_delta 为 0）。
  * 流水：新行（类型、数量同目标行，金额按新价）→ 目标行的冲销行 → cost_adjust（对到目标货值，为 0 不记）→ 补记（为 0 不记）。
  * 目标行是不是「最近一次」、35 天、迟到补偿等由调用方判；这里只拒算法本身不成立的输入（类型不对、没带单价、和原价相同、负数）。
  */
@@ -324,11 +324,14 @@ function repriceRaw<R>(s: CostState, target: Draft & { ref: R }, f: RepriceFacts
   const cap = target.type === "stock_in" ? f.poolQty : f.units;
   const over = s.q + f.soldAfter > cap;
   const scaled = (x: bigint) => (over && s.q > 0n ? roundDiv(num * cap * x, den * (s.q + f.soldAfter)) : roundDiv(num * x, den));
-  const soldShare = over && s.q <= 0n ? cap - s.q : f.soldAfter;
-  const shifted = s.v + scaled(s.q);
+  const shift = scaled(s.q);
+  // 已卖出的份额：库存为正时取「合计 − 库存那份」，两份不各自舍入（否则各进 0.5 分，合计会比 ΔT 多 1 分）；
+  // 封顶生效时合计正好是 num × Q / den（进货就是 ΔT）
+  const soldPart = s.q > 0n ? (over ? roundDiv(num * cap, den) : roundDiv(num * (s.q + f.soldAfter), den)) - shift : roundDiv(num * (over ? cap - s.q : f.soldAfter), den);
+  const shifted = s.v + shift;
   const goal = s.q > 0n ? (shifted > 0n ? shifted : 0n) : s.q * bNew;
   const st = adjust(entries, { ...s, v: s.v + line.value_delta_fen + rev.value_delta_fen, c: bNew }, goal);
-  const p = scaled(soldShare) + f.fixedQty * (bNew - bOld);
+  const p = soldPart + f.fixedQty * (bNew - bOld);
   if (p !== 0n) entries.push({ ...zero("cost_fix"), type: "cost_fix", cogs_fen: p, repriceFix: true });
   return { state: st, entries };
 }

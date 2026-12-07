@@ -151,6 +151,18 @@ const actionArb: fc.Arbitrary<Action> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ type: fc.constant("reprice" as const), target: fc.nat(80), unit_cost_fen: big0(0, 50_000) }) },
 );
 
+it("改价动的钱不超过这批货的差价，差 1 分也不行：进 1 件（2 个）× 1.00，卖 1 个，改成 1.01 / 0.99（库存和已卖出的各摊 0.5 分）", () => {
+  for (const [unit, total] of [[101n, 1n], [99n, -1n]] as const) {
+    const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
+    l.apply({ type: "stock_in", pack_qty: 2n, pack_count: 1n, unit_cost_fen: 100n });
+    l.apply({ type: "sale", pack_qty: 1n, pack_count: 1n, amount_fen: 100n, list_amount_fen: 100n });
+    const before = l.state.v;
+    const rows = l.apply({ type: "reprice", target: 0, unit_cost_fen: unit });
+    const fix = rows.map((i) => l.rows[i]!).find((r) => r.type === "cost_fix");
+    expect(l.state.v - before + (fix?.cogs_fen ?? 0n)).toBe(total);
+  }
+});
+
 let repriceApplied = 0;
 let repriceCapped = 0;
 /** 随机序列：撤销的目标在已有的行里取模；CostError（进货 0 个、撤销自动行）要求什么都不改 */
@@ -172,7 +184,7 @@ function run(initial: CostState, actions: Action[]) {
         const dT = main.value_delta_fen + rev.value_delta_fen;
         const fix = rows.map((r) => l.rows[r]!).find((r) => r.type === "cost_fix");
         const dB = abs(l.state.c! - before.state.c!);
-        expect(abs(l.state.v - before.state.v) + abs(fix?.cogs_fen ?? 0n) <= abs(dT) + fixedBefore * dB + 2n, `改进价动的钱超过这批货的差价：ΔT=${dT}`).toBe(true);
+        expect(abs(l.state.v - before.state.v) + abs(fix?.cogs_fen ?? 0n) <= abs(dT) + fixedBefore * dB, `改进价动的钱超过这批货的差价：ΔT=${dT}`).toBe(true);
         if (before.state.q + l.repriceFacts(main, a.unit_cost_fen).soldAfter > (main.type === "stock_in" ? l.repriceFacts(main, a.unit_cost_fen).poolQty : main.units!)) repriceCapped += 1;
       }
     } catch (e) {

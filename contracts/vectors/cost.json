@@ -3325,7 +3325,7 @@
         "qty_delta": 0,
         "amount_fen": 0,
         "list_amount_fen": 0,
-        "cogs_fen": -2,
+        "cogs_fen": -1,
         "value_delta_fen": 0,
         "cost_missing": false
        }
@@ -3338,7 +3338,7 @@
        "u": 1
       }
      },
-     "calc": "roundDiv(−2×1, 4) = −1（−0.5 远离零），roundDiv(−2×3, 4) = −2（−1.5 远离零）。n=4，T_old=10，T_new=1×8=8，ΔT=-2，Q0=4，b_new=roundDiv(8,4)=2；q=1，v=2 → 目标货值 1（v + roundDiv(-2×1,4)），cost_adjust = 1 − (2 + -2) = 1；S=3，F=0，补记 P = roundDiv(-2×3,4) + 0×(2−3) = -2"
+     "calc": "roundDiv(−2×1, 4) = −1（−0.5 远离零），roundDiv(−2×3, 4) = −2（−1.5 远离零）。n=4，T_old=10，T_new=1×8=8，ΔT=-2，Q0=4，b_new=roundDiv(8,4)=2；q=1，v=2 → 目标货值 1（v + roundDiv(-2×1,4)），cost_adjust = 1 − (2 + -2) = 1；S=3，F=0，补记 P = roundDiv(-2×3,4) + 0×(2−3) = -2。【两份不各自舍入】已卖出的份额 = 合计 roundDiv(−2×4,4) = −2 减去库存那份 roundDiv(−2×1,4) = −1（−0.5 远离零），即补记 −1，不是 roundDiv(−2×3,4) = −2；货值变动加补记正好是 ΔT = −2"
     }
    ]
   },
