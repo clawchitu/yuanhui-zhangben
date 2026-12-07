@@ -76,8 +76,8 @@ ui ios/App/Features/Onboarding/*   S21UITests S15UITests/testCashierOnboardingHa
 ui ios/App/Features/Pairing/*      S23aUITests S23aHeldUITests S23bUITests S24UITests S20UITests
 # PendingModel 配对页（等着的那几笔）也在用
 ui ios/App/Features/Pending/*      PendingPanelUITests S23aUITests S23aHeldUITests S23bUITests S24UITests S20UITests RedeemUITests
-ui ios/App/Features/Products/*     S25UITests ProductsScanUITests PackCodeUITests S22dUITests
-ui ios/App/Features/Records/*      S20UITests RedeemUITests
+ui ios/App/Features/Products/*     S25UITests ProductsScanUITests PackCodeUITests S22dUITests CostEditUITests
+ui ios/App/Features/Records/*      S20UITests RedeemUITests CostEditUITests
 # 换购面板（H10）：首页直接弹它（HomeView 引用 RedeemPanel）→ 带上首页那一组。它自己不引用卖出那几个目录；
 # 记的账里有换购卡，Records 用 SellModel → 卖出那一组（凡带 S20 的）都加跑 RedeemUITests
 ui ios/App/Features/Redeem/*       PendingPanelUITests S27UITests S20UITests S15UITests/testHomeBigButtonsFitAtMaxAccessibilitySize S15UITests/testUnsyncedReminderAboveExpiring RedeemUITests
@@ -96,7 +96,7 @@ ui ios/ShopCore/Sources/ShopCore/Basket/*      S16UITests S17UITests S18UITests 
 ui ios/ShopCore/Sources/ShopCore/Allocation/*  S16UITests S17UITests S18UITests S19UITests S22cUITests S22dUITests ScanLayoutUITests SellTagFitUITests NameWrapUITests S20UITests S25UITests S26UITests LinePriceUITests ProductsScanUITests PackCodeUITests RedeemUITests
 # 盘点的本地层：盘点页 12a / 12b 在用
 ui ios/ShopCore/Sources/ShopCore/Count/*      S26UITests
-ui ios/ShopCore/Sources/ShopCore/Reprice/*    S25UITests
+ui ios/ShopCore/Sources/ShopCore/Reprice/*    S25UITests CostEditUITests
 ui ios/ShopCore/Sources/ShopCore/Expiry/*      S27UITests
 # 商品图缓存和下载：网络层 ProductImages / ImageChanges 在用 → 带上它们那一组，加快过期页（缩略图）
 ui ios/ShopCore/Sources/ShopCore/Images/*      S16UITests S17UITests S18UITests S19UITests S22cUITests S22dUITests ScanLayoutUITests SellTagFitUITests NameWrapUITests S20UITests S25UITests S26UITests S27UITests LinePriceUITests ProductsScanUITests PackCodeUITests RedeemUITests

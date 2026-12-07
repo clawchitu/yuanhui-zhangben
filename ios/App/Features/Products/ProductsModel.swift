@@ -133,6 +133,23 @@ final class EditProductModel {
     /// 补完进价回来：重读这个商品（平均进价显示新值）。名称、卖价等框里人正在改的字不动
     func reloadDetail() async {
         if let d = await Self.load(db, detail.product.id) { detail = d }
+        await loadReprice(now: repriceNow ?? Date())
+    }
+
+    /// 上一次读「最近一次进货」用的「现在」（夹具里是稿子上的固定时间）
+    private var repriceNow: Date?
+
+    /// 进价已知的商品：最近一次带进价的进货 / 期初（「进价记错了？点这里改」，§14 H11）。没有 = 最近 35 天没进过带价的货
+    private(set) var reprice: RepriceTarget?
+    private(set) var repriceLoaded = false
+    /// 平均进价下面要不要出「改进价」那一块：家用、进价已知
+    var showsReprice: Bool { repriceLoaded && (detail.private?.costKnown ?? false) }
+
+    func loadReprice(now: Date = Date()) async {
+        let db = db, id = detail.product.id
+        repriceNow = now
+        reprice = await Task.detached { try? db.repriceTarget(id, now: now) }.value
+        repriceLoaded = true
     }
 
     var unit: String { detail.product.baseUnit }

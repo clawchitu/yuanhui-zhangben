@@ -173,6 +173,29 @@ final class RepriceTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(t.unitCostFen, Fen(8500))
     }
 
+    /// 被踢设备暂存的改价经家用确认入账：新行同时带 `late_from_revoked` 和 `reprice`，两个标记都留（PR #103 评审建议）
+    func testRepriceFlagKeptAlongsideLateFromRevoked() throws {
+        let db = try makeDB()
+        let old = uuid(0xC5), new = uuid(0xC6), op = UUID()
+        try pull(db, [
+            entry(new, beer, at: "2026-11-26T10:00:00.000+08:00", seq: 21, cost: 8500,
+                  flags: ["late_from_revoked": true,
+                          "reprice": ["of": old.uuidString.lowercased(), "origin": old.uuidString.lowercased(), "old_unit_cost_fen": 5800,
+                                      "first_occurred_at": "2026-11-20T02:00:00.000Z"]], op: op),
+            entry(UUID(), beer, type: "cost_fix", at: "2026-11-26T10:00:00.000+08:00", seq: 23, cost: nil,
+                  flags: ["reprice_fix": true, "late_from_revoked": true], op: op),
+        ])
+        let stored = try db.writer.read { try String.fetchAll($0, sql: "SELECT flags FROM entry WHERE op_id = ? ORDER BY seq", arguments: [op.uuidString]) }
+        let f = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(stored[0].utf8)) as? [String: Any])
+        XCTAssertEqual(f["late_from_revoked"] as? Bool, true)
+        XCTAssertNotNil(f["reprice"])
+        XCTAssertEqual(stored[1], #"{"late_from_revoked":true,"reprice_fix":true}"#)
+        let t = try XCTUnwrap(try db.repriceTarget(beer, now: now))
+        XCTAssertTrue(t.repriced)
+        XCTAssertEqual(t.firstDay, "2026-11-20")
+        XCTAssertEqual(try db.recordCards(on: try CalendarDate("2026-11-26")).first?.lines.first?.reprice?.oldUnitCostFen, 5800)
+    }
+
     // MARK: - 联网提交
 
     func testOnlineRepriceFlow() throws {

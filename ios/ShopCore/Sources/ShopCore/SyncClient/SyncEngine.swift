@@ -521,12 +521,16 @@ extension LocalDB {
             var flags: String? = nil
             if e.flags?.lateBeforeCount == true { flags = #"{"late_before_count":true}"# }
             else if e.flags?.lateFromRevoked == true { flags = #"{"late_from_revoked":true}"# }
-            // 改进价的标记（H11）：家用机才收得到。改进价不参加迟到补偿，和上面两个不会同时出现在一行上；万一同时有，保留上面的
-            if flags == nil, let rp = e.flags?.reprice {
-                let obj: [String: Any] = ["reprice": ["of": rp.of.uuidString, "origin": rp.origin.uuidString, "old_unit_cost_fen": rp.oldUnitCostFen,
+            // 改进价的标记（H11）：家用机才收得到。被踢设备暂存的改价经家用确认入账后，新行同时带 `late_from_revoked`，两个都留
+            if let rp = e.flags?.reprice {
+                var obj: [String: Any] = ["reprice": ["of": rp.of.uuidString, "origin": rp.origin.uuidString, "old_unit_cost_fen": rp.oldUnitCostFen,
                                                       "first_occurred_at": try normalizeTimestamp(rp.firstOccurredAt)]]
+                if e.flags?.lateBeforeCount == true { obj["late_before_count"] = true }
+                if e.flags?.lateFromRevoked == true { obj["late_from_revoked"] = true }
                 flags = String(decoding: try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]), as: UTF8.self)
-            } else if flags == nil, e.flags?.repriceFix == true { flags = #"{"reprice_fix":true}"# }
+            } else if e.flags?.repriceFix == true {
+                flags = e.flags?.lateFromRevoked == true ? #"{"late_from_revoked":true,"reprice_fix":true}"# : #"{"reprice_fix":true}"#
+            }
             let priv = s.holdsPrivateData
             try db.execute(sql: """
                 INSERT INTO entry (id, seq, op_id, batch_id, type, reverses_entry_id, product_id, barcode, name_snapshot, unit_name,
