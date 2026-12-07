@@ -504,6 +504,27 @@ describe("串店（§6.1、12.3 第 3 条）", () => {
   });
 });
 
+describe("urn:uuid: 前缀（ajv 的 format: uuid 放行，Postgres 的 uuid 列不认）", () => {
+  it("redeem_id 带 urn:uuid: 前缀的 redeem、void → rejected invalid 并留档，不是 500；同批其他 op 照常；收银员发也一样（权限事实那一步当找不到 → forbidden）", async () => {
+    const { shop, app, boss, log } = await setup();
+    const cas = await pair(app, boss.token, "cashier", "小王");
+    const good = redeemOp(800);
+    const urn = `urn:uuid:${randomUUID()}`;
+    const bad = [redeemOp(100, { redeemId: urn }), voidRedeem(urn), voidRedeem(`urn:uuid:${rid(good)}`)];
+    const res = await sync(app, boss.token, { epoch: shop.epoch, ops: [good, ...bad], pull: false });
+    expect(res.status, JSON.stringify(res.body) + log.toString()).toBe(200);
+    expect(res.body.results).toEqual([{ id: good.id, status: "applied" }, ...bad.map((o) => ({ id: o.id, status: "rejected", code: "invalid" }))]);
+    for (const o of bad) expect((await opRow(shop.storeId, o.id))!.reject_code).toBe("invalid");
+    expect((await redeemsOf(shop.storeId)).map((x) => [x.id, x.voided_at])).toEqual([[rid(good), null]]);
+    const c = [redeemOp(100, { redeemId: urn }), voidRedeem(urn)];
+    const rc = await sync(app, cas.token, { epoch: shop.epoch, ops: c, pull: false });
+    expect(rc.status, JSON.stringify(rc.body) + log.toString()).toBe(200);
+    expect(rc.body.results).toEqual([{ id: c[0]!.id, status: "rejected", code: "invalid" }, { id: c[1]!.id, status: "rejected", code: "forbidden" }]);
+    expect(log.lines).toEqual([]);
+    await app.close();
+  });
+});
+
 describe("并发（店铺锁串行化）", () => {
   it("两台设备同时撤同一笔换购：都 applied、只有一条冲销行；同时用同一个 redeem_id 记：一条 applied、一条 invalid、只有一条原行；没有 500", async () => {
     const { shop, app, boss, log } = await setup();

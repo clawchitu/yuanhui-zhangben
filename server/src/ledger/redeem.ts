@@ -18,6 +18,16 @@ interface RedeemPayload {
   amount_fen: number;
 }
 
+/**
+ * 库里 uuid 列认的写法。ops.schema.json 的 format: uuid（ajv-formats）还放行 `urn:uuid:` 前缀，Postgres 不认、查询报 22P02，
+ * 记账类 op 出 22xxx 是整个请求 500（push.ts）。所以换购的两个入口先按这条判，不合 → rejected invalid 并留档。
+ * 与 void.ts 的 UUID 同一条正则（那边用在权限事实上）。
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function checkRedeemId(id: unknown): asserts id is string {
+  if (typeof id !== "string" || !UUID.test(id)) bad(`redeem_id 格式不对：${String(id)}`);
+}
+
 export async function loadRedeem(tx: { trx: Kysely<Database>; storeId: string }, id: string): Promise<RedeemRow | undefined> {
   return tx.trx.selectFrom("redeems").selectAll().where("store_id", "=", tx.storeId).where("id", "=", id.toLowerCase()).executeTakeFirst();
 }
@@ -30,6 +40,7 @@ export async function applyRedeem(tx: StoreTx, ctx: LedgerContext, p: RedeemPayl
   return guarded(tx, new Remap(), async () => {
     // schema 已经判过；暂存后确认入账（held.ts）也走这里，再判一次，不靠调用方
     if (!Number.isSafeInteger(p.amount_fen) || p.amount_fen < 1 || BigInt(p.amount_fen) > LIMITS.maxLineAmountFen) bad(`换购金额超出范围：${p.amount_fen}`);
+    checkRedeemId(p.redeem_id);
     const id = p.redeem_id.toLowerCase();
     await redeemFree(tx, id);
     await tx.trx
@@ -54,6 +65,7 @@ export async function applyRedeem(tx: StoreTx, ctx: LedgerContext, p: RedeemPayl
  * 冲销行的 id 由店和这次撤销的 op id 派生（一个 void 只撤一行），撞上已有的行 → invalid。
  */
 export async function voidRedeem(tx: StoreTx, ctx: LedgerContext, redeemId: string): Promise<void> {
+  checkRedeemId(redeemId);
   const r = await loadRedeem(tx, redeemId);
   if (!r) bad("要撤销的换购不存在");
   if (r.reverses_id !== null) bad("换购的冲销行不能撤销");

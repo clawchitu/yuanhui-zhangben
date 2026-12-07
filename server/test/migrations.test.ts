@@ -36,8 +36,8 @@ const S22D_TABLES: Record<string, string[]> = {
   catalog_image_candidates: ["barcode", "idx", "source_url", "state", "cid", "object_key", "attempts", "next_try_at", "last_error", "fetched_at"],
 };
 
-// H10 的换购表：计划 §3.3 的表格里有这一行（口径 PR h10-redeem-docs），但那个 PR 和本 PR 谁先合不一定，
-// 所以字段在这里手抄一份（以 migrations/0008_redeems.sql 为准）；计划里有了就再和计划核对一遍（下面的用例里 SPEC 覆盖它）
+// H10 的换购表：以计划 §3.3 的表格为准（#96 已合，SPEC 里有 redeems，下面的用例里同名键由 SPEC 覆盖）；
+// 这里手抄的一份只是兜底（计划的表格解析不到这一行时仍按 migrations/0008_redeems.sql 的字段核对）
 const H10_TABLES: Record<string, string[]> = {
   redeems: ["id", "store_id", "op_id", "reverses_id", "amount_fen", "device_id", "occurred_at", "received_at", "voided_at", "voided_by_device", "flags", "rev"],
 };
