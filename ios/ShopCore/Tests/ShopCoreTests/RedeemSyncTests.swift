@@ -336,13 +336,27 @@ extension SyncEngineTests {
                                         "occurred_at": head["occurred_at"] as String, "received_at": head["occurred_at"] as String, "rev": 1]
         try db.applySyncResponse(try page(try response(ops: ops(try db.syncRequestBody(b1, appBuild: 1)), cursor: 40,
                                                        batches: [batchJSON], entries: serverRows)), sent: b1)
-        // 本机还没传的：又一笔卖出，外加对已确认那笔的在途撤销
+        // 保质期批次（服务器下发的，不受时间窗限制，重拉时全部再来一遍）：一个开着的，一个已经关了的
+        let pid = DemoSeed.id(0x202)
+        let lots: [[String: Any]] = [
+            ["id": uuid(0x731).uuidString.lowercased(), "product_id": pid.uuidString.lowercased(), "expiry_date": "2027-03-01",
+             "qty_in": 24, "qty_left": 20, "snoozed_until": NSNull(), "closed_at": NSNull(), "closed_reason": NSNull(), "handle_ver": 2, "rev": 20],
+            ["id": uuid(0x732).uuidString.lowercased(), "product_id": pid.uuidString.lowercased(), "expiry_date": "2026-12-01",
+             "qty_in": 24, "qty_left": 0, "snoozed_until": NSNull(), "closed_at": "2026-11-20T10:00:00.000Z", "closed_reason": "sold_out",
+             "handle_ver": 3, "rev": 21]]
+        let seededLots = try db.count("lot")       // 演示数据自带的批次
+        try db.applySyncResponse(try page(try withLots(try response(ops: [], cursor: 40), lots)), sent: nil)
+        XCTAssertEqual(try db.count("lot"), seededLots + 1, "开着的落库，关了的不留")
+        // 本机还没传的：又一笔卖出、一笔进货，外加对已确认那笔的在途撤销
         _ = try sell(db)
+        try db.recordStockIn(try StockInPayload(entryId: UUID(), productId: pid, barcode: "6901035600016", packQty: 1, packCount: 6,
+                                                unitCostFen: Fen(350)), name: "青岛啤酒 500ml", unitName: "罐")
         guard case .voided = try db.void(.batch(confirmed)) else { return XCTFail() }
         func snapshot() throws -> [[String]] {
             try db.writer.read { d in
                 try ["SELECT * FROM entry ORDER BY id", "SELECT * FROM sale_batch ORDER BY id", "SELECT * FROM outbox ORDER BY seq",
-                     "SELECT * FROM outbox_effect ORDER BY op_id, product_id", "SELECT * FROM product_private ORDER BY product_id"].map { q in
+                     "SELECT * FROM outbox_effect ORDER BY op_id, product_id", "SELECT * FROM product_private ORDER BY product_id",
+                     "SELECT * FROM lot ORDER BY id"].map { q in
                     try Row.fetchAll(d, sql: q).map { $0.description }
                 }
             }
@@ -357,13 +371,133 @@ extension SyncEngineTests {
         XCTAssertEqual((body["cursors"] as? [String: Int])?["catalog"], 40, "商品流不重拉")
         let missed = redeemJSON(id: uuid(0x721), amount: 100, device: otherPhone, at: Op.formatTimestamp(Date()), rev: 30)
         for _ in 0..<2 {
-            try db.applySyncResponse(try page(try response(ops: [], cursor: 40, batches: [batchJSON], entries: serverRows,
-                                                           redeems: [missed])), sent: nil)
+            try db.applySyncResponse(try page(try withLots(try response(ops: [], cursor: 40, batches: [batchJSON], entries: serverRows,
+                                                                        redeems: [missed]), lots)), sent: nil)
         }
-        XCTAssertEqual(try snapshot(), before, "流水、批次头、outbox、库存增减、基线一行没变")
+        XCTAssertEqual(try snapshot(), before, "流水、批次头、outbox、库存增减、基线、保质期批次一行没变")
+        XCTAssertEqual(try db.count("lot"), seededLots + 1)
+        XCTAssertEqual(try db.pendingOps().map(\.type), [.saleBatch, .stockIn, .void], "待传的卖出、进货、撤销原样不动")
         XCTAssertEqual(try db.meta(.ledgerCursor), "40")
         XCTAssertEqual(try redeemCount(db), 1, "越过去的换购补回来了")
         XCTAssertEqual(try db.void(.batch(confirmed)), .alreadyVoided, "在途的撤销没被冲掉")
-        XCTAssertEqual(try db.syncStatus().pendingCount, 2)
+        XCTAssertEqual(try db.syncStatus().pendingCount, 3)
+    }
+
+    /// 给响应塞上保质期批次（`response` 默认不带）
+    func withLots(_ data: Data, _ lots: [[String: Any]]) throws -> Data {
+        var obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var changes = try XCTUnwrap(obj["changes"] as? [String: Any])
+        changes["lots"] = lots
+        obj["changes"] = changes
+        return try JSONSerialization.data(withJSONObject: obj)
+    }
+
+    /// 收银员会话升 v6 后重拉：服务器只发本机最近 2 天的卖出和换购；重拉后本机只有本机 2 天的，待传的卖出、换购、撤销原样不动。
+    /// 服务器不该发的（别的手机的换购、进货流水、保质期批次）就算发了也不落库
+    func testLedgerRepullFromZeroCashierKeepsOwnTwoDays() throws {
+        let db = try LocalDB(writer: try DatabaseQueue(configuration: LocalDB.configuration()), faultHook: nil)
+        try db.beginSession(try LocalSession(deviceId: me, storeId: DemoSeed.storeId, role: .cashier, tokenRef: "t",
+                                             storeName: "元辉烟酒店", deviceLabel: "小王的手机"))
+        try DemoSeed.install(into: db)
+        try db.setMeta(.serverEpoch, epoch.uuidString)
+        let now = Date(), old = now.addingTimeInterval(-3 * 86_400)
+        // 已确认的：今天的一笔卖出、一笔换购；三天前的一笔换购（窗口外，重拉时服务器不再发）
+        let (confirmed, _) = try sell(db)
+        let r1 = try db.recordRedeem(amountFen: Fen(100), at: now)
+        let rOld = try db.recordRedeem(amountFen: Fen(900), at: old)
+        let b1 = try XCTUnwrap(try db.nextPushBatch())
+        let saleRows = try serverEntries(db, where: "batch_id = '\(confirmed.uuidString)'", seq: 1)
+        let head = try XCTUnwrap(try db.writer.read { try Row.fetchOne($0, sql: "SELECT * FROM sale_batch WHERE id = ?", arguments: [confirmed.uuidString]) })
+        let batchJSON: [String: Any] = ["id": confirmed.uuidString.lowercased(), "device_id": me.uuidString.lowercased(),
+                                        "list_total_fen": head["list_total_fen"] as Int64, "paid_total_fen": head["paid_total_fen"] as Int64,
+                                        "occurred_at": head["occurred_at"] as String, "received_at": head["occurred_at"] as String, "rev": 1]
+        let own = [try serverRedeem(db, r1.id, rev: 3)]
+        try db.applySyncResponse(try page(try response(ops: ops(try db.syncRequestBody(b1, appBuild: 1)), cursor: 40, batches: [batchJSON],
+                                                       entries: saleRows, redeems: own + [try serverRedeem(db, rOld.id, rev: 2)])), sent: b1)
+        XCTAssertEqual(try db.syncStatus().pendingCount, 0)
+        // 待传的：又一笔卖出、一笔换购、对已确认换购的在途撤销
+        _ = try sell(db)
+        let r2 = try db.recordRedeem(amountFen: Fen(500), at: now)
+        guard case .voided = try db.void(.redeem(r1.id), at: now) else { return XCTFail() }
+        func snapshot() throws -> [[String]] {
+            try db.writer.read { d in
+                try ["SELECT * FROM entry ORDER BY id", "SELECT * FROM sale_batch ORDER BY id", "SELECT * FROM outbox ORDER BY seq",
+                     "SELECT * FROM outbox_effect ORDER BY op_id, product_id",
+                     "SELECT * FROM redeem WHERE id <> '\(rOld.id.uuidString)' ORDER BY id"].map { q in
+                    try Row.fetchAll(d, sql: q).map { $0.description }
+                }
+            }
+        }
+        let before = try snapshot()
+
+        // v6 清 ledger 游标后重拉：本机今天的卖出和换购（换购原行是「没撤」的旧样子）；外加服务器不该发的三样
+        try db.setMeta(.ledgerCursor, nil)
+        let at = Op.formatTimestamp(now)
+        var foreignStockIn = try XCTUnwrap(saleRows.first)
+        foreignStockIn["id"] = uuid(0x741).uuidString.lowercased(); foreignStockIn["type"] = "stock_in"
+        foreignStockIn["batch_id"] = NSNull(); foreignStockIn["device_id"] = otherPhone.uuidString.lowercased(); foreignStockIn["seq"] = 9
+        let lot: [String: Any] = ["id": uuid(0x742).uuidString.lowercased(), "product_id": DemoSeed.id(0x202).uuidString.lowercased(),
+                                  "expiry_date": "2027-03-01", "qty_in": 24, "qty_left": 20, "snoozed_until": NSNull(),
+                                  "closed_at": NSNull(), "closed_reason": NSNull(), "handle_ver": 1, "rev": 8]
+        for _ in 0..<2 {
+            try db.applySyncResponse(try page(try withLots(try response(
+                ops: [], cursor: 40, batches: [batchJSON], entries: saleRows + [foreignStockIn],
+                redeems: own + [redeemJSON(id: uuid(0x743), amount: 700, device: otherPhone, at: at, rev: 7)]), [lot])), sent: nil)
+        }
+        try db.trimLedger(now: now)
+        XCTAssertEqual(try snapshot(), before, "本机 2 天内的流水、批次头、换购和 outbox 一行没变")
+        XCTAssertEqual(try redeemCount(db, "id = '\(rOld.id.uuidString)'"), 0, "窗口外的换购修剪掉，重拉也不会再来")
+        XCTAssertEqual(try redeemCount(db, "device_id <> '\(me.uuidString)'"), 0, "别的手机的换购没落库")
+        XCTAssertEqual(try db.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM entry WHERE device_id <> ? OR type <> 'sale'", arguments: [self.me.uuidString]) }, 0)
+        XCTAssertEqual(try db.count("lot"), 0, "收银员手机没有保质期批次")
+        let cutoff = Op.formatTimestamp(now.addingTimeInterval(-2 * 86_400))
+        XCTAssertEqual(try redeemCount(db, "occurred_at < '\(cutoff)'"), 0)
+        XCTAssertEqual(try db.pendingOps().map(\.type), [.saleBatch, .redeem, .void], "待传的不动")
+        XCTAssertEqual(try db.void(.redeem(r1.id)), .alreadyVoided, "在途的撤销没被冲掉")
+        XCTAssertEqual(Set(try db.redeems(on: LocalDB.shanghaiDay(now)).map(\.id)), [r1.id, r2.id])
+        XCTAssertEqual(try db.redeemOpenTotalFen(on: LocalDB.shanghaiDay(now)), 500)
+    }
+
+    // MARK: 被踢设备的撤销暂存
+
+    /// 被踢的手机补传：换购直接入账（applied），撤换购的 void 暂存等家用确认（held，§4.5）。outbox 记成 held、
+    /// 会话退役、投影清空；held 已经有服务器结果，不进恢复队列、不再重发
+    func testKickedDeviceVoidOfRedeemIsHeldAndNotResent() throws {
+        let db = try makeDB()
+        let r = try db.recordRedeem(amountFen: Fen(800))
+        let voidOp = uuid(0x7F4)
+        try db.void(.redeem(r.id), opId: voidOp)
+        XCTAssertEqual(try redeemCount(db), 2)
+        let pushed = Box<[String]>([])
+        let engine = SyncEngine(db: db, appBuild: 1) { body in
+            let sent = self.ops(body)
+            pushed.value += sent.compactMap { $0["id"] as? String }
+            var obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try self.response(ops: sent)) as? [String: Any])
+            obj["results"] = sent.map { o -> [String: Any] in
+                ["id": o["id"]!, "status": (o["type"] as? String) == "void" ? "held" : "applied"]
+            }
+            obj["device"] = ["role": "family", "label": "柜台手机", "revoked": true]
+            return (200, try JSONSerialization.data(withJSONObject: obj))
+        }
+        XCTAssertThrowsError(try engine.sync()) { XCTAssertEqual($0 as? SyncError, .revoked(discardOutbox: false)) }
+        XCTAssertNil(try db.currentSession())
+        XCTAssertEqual(try db.signOutReason(), .kickedFamily)
+        let out = Dictionary(uniqueKeysWithValues: try db.allOutbox().map { ($0.type, $0.status) })
+        XCTAssertEqual(out, [.redeem: .applied, .void: .held])
+        XCTAssertEqual(try redeemCount(db), 0, "投影清空")
+        XCTAssertEqual(try db.recoveryPendingCount(), 0, "held 已经有结果，不算待传")
+        XCTAssertEqual(try db.pendingTally().total, 0)
+
+        // 之后的恢复上传：没有可发的，一个同步请求都不发
+        let tokens = MemoryTokenStore(); try tokens.save("token-old", ref: "t")
+        let calls = Box(0)
+        let report = try RecoveryUploader(db: db, tokens: tokens, appBuild: 1) { call in
+            if case .sync = call { calls.value += 1 }
+            return (204, Data())
+        }.run()
+        XCTAssertEqual(calls.value, 0, "held 的不重发")
+        XCTAssertEqual(report.resolved, 0)
+        XCTAssertEqual(pushed.value.filter { $0 == voidOp.uuidString.lowercased() }.count, 1, "void 只发过一次")
+        XCTAssertEqual(try db.allOutbox().first { $0.type == .void }?.status, .held)
     }
 }

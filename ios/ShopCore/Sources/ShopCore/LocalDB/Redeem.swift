@@ -215,6 +215,10 @@ extension LocalDB {
 
     /// 某一天（上海）换购收了多少：**未撤销的原行**之和（不按 Σ amount_fen，见文件头），被拒的不算；收银员只算本机的。
     /// 给 07a / 07b 当天的合计用；07c 每天的金额（撤销算在撤销那天）用 `ledgerDays`
+    ///
+    /// **这是「未撤销原行之和」，不是服务器日报的 `redeem_fen`。** 家用跨天撤销时两个数不一样：昨天记 ¥5、今天撤掉，
+    /// 服务器的 `redeem_fen` 是昨天 +5、今天 −5（冲销行算在撤销那天，§5.3）；这里是昨天 0、今天 0（撤掉的原行整笔不算）。
+    /// 看账页（09 / 10）的「换购」一行取服务器的 `redeem_fen`（`ReportToday` / `ReportMonth`），不要拿这个函数去对账。
     public func redeemOpenTotalFen(on day: CalendarDate) throws -> Int64 {
         let (from, to) = Self.dayBounds(day)
         return try writer.read { db in
