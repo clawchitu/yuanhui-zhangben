@@ -171,6 +171,21 @@ it("没填进价的期初之后第一次进货改价：整个库存跟着新价�
   expect(l.state.v).toBe(127500n);
 });
 
+it("先卖后补记过的货改进价：补记按这批货的新旧单价差算，不看最近进价（反例：数 2、卖 1、进 1 个 × 0.01、期初 0 个 × 0.02 再撤销、改成 0.02）", () => {
+  const l = new MemLedger({ q: 0n, v: 0n, c: null, k: false });
+  l.apply({ type: "count", counted_qty: 2n });
+  l.apply({ type: "sale", pack_qty: 1n, pack_count: 1n, amount_fen: 0n, list_amount_fen: 0n });
+  const [inRow] = l.apply({ type: "stock_in", pack_qty: 1n, pack_count: 1n, unit_cost_fen: 1n });
+  const [open] = l.apply({ type: "opening", counted_qty: 0n, unit_cost_fen: 2n });
+  l.apply({ type: "void", target: open! });
+  expect(l.state.c).toBe(2n); // 撤销不回退最近进价
+  const before = l.state.v;
+  const rows = l.apply({ type: "reprice", target: inRow!, unit_cost_fen: 2n });
+  const fix = rows.map((i) => l.rows[i]!).find((r) => r.type === "cost_fix")!;
+  // 这批的价当时给 2 个货定了价（入账前 1 个 + 进的 1 个），另有 1 个是先卖后补记的：货值 +2、补记 1，一共 3 = 3 个 × 0.01
+  expect([l.state.v - before, fix.cogs_fen]).toEqual([2n, 1n]);
+});
+
 let repriceApplied = 0;
 let repriceCapped = 0;
 /** 随机序列：撤销的目标在已有的行里取模；CostError（进货 0 个、撤销自动行）要求什么都不改 */
@@ -191,7 +206,10 @@ function run(initial: CostState, actions: Action[]) {
         const [main, rev] = [l.rows[rows[0]!]!, l.rows[rows[1]!]!];
         const dT = main.value_delta_fen + rev.value_delta_fen;
         const fix = rows.map((r) => l.rows[r]!).find((r) => r.type === "cost_fix");
-        const dB = abs(l.state.c! - before.state.c!);
+        // 新旧单价（每个基本单位）从这次写的两行上取，不看商品的「最近进价」：目标行之后撤销过别的期初 / 进货时，
+        // 「最近进价」停在被撤销那次的价上（c 不回退），和这批货的旧价不是一回事（PR #103 的 server-ci 撞到的反例，seed -864919218）
+        const per = (r: typeof main) => (r.type === "stock_in" ? roundDiv(abs(r.amount_fen), abs(r.qty_delta)) : r.unit_cost_fen!);
+        const dB = abs(per(main) - per(rev));
         // 上限：进货是 |ΔT| × Q / den（进价已知时 Q = den，就是 |ΔT|；进价未知时这批的价给整个库存定了价，Q > den）；期初是 N × |Δb| = |ΔT|
         const ff = l.repriceFacts(main, a.unit_cost_fen);
         const limit = main.type === "stock_in" ? roundDiv(abs(dT) * ff.capQty, ff.poolQty) : abs(dT);
@@ -215,6 +233,18 @@ function run(initial: CostState, actions: Action[]) {
 }
 
 describe("性质测试（fast-check）", () => {
+  it("CI 撞到过的反例（seed -864919218）走一遍随机序列的全部检查：封顶上限不误报", () => {
+    // 目标行之后撤销过一次期初，最近进价停在 0.02；上限里 F 那一项要按这批货的新旧单价差（0.01）算
+    run({ q: 0n, v: 0n, c: null, k: false }, [
+      { type: "count", counted_qty: 2n },
+      { type: "sale", pack_qty: 1n, pack_count: 1n, amount_fen: 0n, list_amount_fen: 0n },
+      { type: "stock_in", pack_qty: 1n, pack_count: 1n, unit_cost_fen: 1n },
+      { type: "opening", counted_qty: 0n, unit_cost_fen: 2n },
+      { type: "sale", pack_qty: 1n, pack_count: 0n, amount_fen: 0n, list_amount_fen: 0n },
+      { type: "void", target: 54 },
+      { type: "reprice", target: 76, unit_cost_fen: 2n },
+    ]);
+  });
   it("随机动作序列（500 组）：每一步之后 I1、I2、I3 和冲销 / 补记的结构性质都成立，k 只增不减", () => {
     fc.assert(
       fc.property(initialArb, fc.array(actionArb, { minLength: 1, maxLength: 60 }), (init, actions) => {
