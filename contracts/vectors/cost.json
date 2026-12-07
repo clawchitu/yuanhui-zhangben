@@ -5170,8 +5170,7 @@
         "list_amount_fen": 0,
         "cogs_fen": 0,
         "value_delta_fen": 0,
-        "cost_missing": false,
-        "unit_cost_fen": null
+        "cost_missing": false
        }
       ],
       "state": {
