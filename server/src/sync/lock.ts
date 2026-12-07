@@ -1,6 +1,6 @@
 // 店铺锁与统一的取号函数（§4.1 第 4 条、§4.2「变更序号」）。
 //
-// 规则：所有会改到同步数据（products、product_barcodes、removed、entries、sale_batches、stock_lots）的写入，
+// 规则：所有会改到同步数据（products、product_barcodes、removed、entries、sale_batches、stock_lots、redeems）的写入，
 // 都必须在 withStoreLock 里做，每改一行调一次 takeRev 拿一个新号写到这一行的 rev。
 // - 锁是事务级的 pg_advisory_xact_lock：提交（行已经对别人可见）之后才放锁，所以同一店的号按提交顺序递增，
 //   拉取时 `rev > cursor` 不会漏掉「号小但提交晚」的行。

@@ -37,7 +37,7 @@ async function newDemo(clock: TestClock) {
 }
 
 /** 这家店每张表的全部行（去掉 rev：变更序号只增不减，重置后接着往上取号），按主键排好。设备单独看 */
-const TABLES = ["stores", "accounts", "products", "product_barcodes", "product_aliases", "ops", "sale_batches", "entries", "stock_lots", "lot_moves", "image_jobs", "removed", "pairing_tokens", "demo_stores"];
+const TABLES = ["stores", "accounts", "products", "product_barcodes", "product_aliases", "ops", "sale_batches", "entries", "redeems", "stock_lots", "lot_moves", "image_jobs", "removed", "pairing_tokens", "demo_stores"];
 async function snapshot(storeId: string) {
   const out: Record<string, string[]> = {};
   for (const t of TABLES) {
@@ -115,7 +115,11 @@ describe("每日重置", () => {
     // 弄乱：演示登录记一笔账、改密码、申请注销
     const p = await demoLogin(app);
     const pid = seedId(d.storeId, "product:water");
-    await syncOk(app, p.token, { epoch: d.epoch, ops: [op("product_edit", { product_id: pid, price_fen: 999 }, { at: clock.now() })] });
+    const rid = randomUUID();
+    const mess = [op("redeem", { redeem_id: rid, amount_fen: 800 }, { at: clock.now() }), op("void", { target: { redeem_id: rid } }, { at: clock.now() })];
+    await syncOk(app, p.token, { epoch: d.epoch, ops: [op("product_edit", { product_id: pid, price_fen: 999 }, { at: clock.now() }), ...mess] });
+    // 换购（H10）：演示店里记一笔再撤掉，重置要删干净（redeems 在 ops 之前删）
+    expect(await tdb.kysely.selectFrom("redeems").select("id").where("store_id", "=", d.storeId).execute()).toHaveLength(2);
     const pw = await app.inject({ method: "POST", url: "/v1/account/password", headers: bearer(p.token), payload: { old: PASSWORD, new: "changed-pass-9" } });
     expect(pw.statusCode).toBe(204);
     const p2 = await demoLogin(app);

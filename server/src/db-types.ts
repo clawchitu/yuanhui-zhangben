@@ -150,7 +150,8 @@ export type OpType =
   | "product_review_complete"
   | "count"
   | "expiry_dispose"
-  | "lot_snooze";
+  | "lot_snooze"
+  | "redeem";
 
 export interface OpsTable {
   id: string;
@@ -177,6 +178,22 @@ export interface SaleBatchesTable {
   paid_total_fen: Int8;
   occurred_at: Ts;
   received_at: TsDefault;
+  rev: Int8;
+}
+
+/** 换购（H10）：不带商品、不动库存的一笔收入。原行金额为正；冲销行金额取反、reverses_id 指向原行 */
+export interface RedeemsTable {
+  id: string;
+  store_id: string;
+  op_id: string;
+  reverses_id: string | null;
+  amount_fen: Int8;
+  device_id: string;
+  occurred_at: Ts;
+  received_at: TsDefault;
+  voided_at: Ts | null;
+  voided_by_device: string | null;
+  flags: JsonDefault;
   rev: Int8;
 }
 
@@ -320,6 +337,7 @@ export interface Database {
   ops: OpsTable;
   sale_batches: SaleBatchesTable;
   entries: EntriesTable;
+  redeems: RedeemsTable;
   stock_lots: StockLotsTable;
   lot_moves: LotMovesTable;
   image_jobs: ImageJobsTable;

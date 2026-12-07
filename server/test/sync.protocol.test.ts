@@ -116,7 +116,7 @@ describe("响应外壳", () => {
       min_build: 0,
       device: { role: "family", label: "老板的手机", revoked: false },
       store: { name: "元辉烟酒店" },
-      changes: { products: [], barcodes: [], removed: [], entries: [], batches: [], lots: [] },
+      changes: { products: [], barcodes: [], removed: [], entries: [], batches: [], lots: [], redeems: [] },
       cursors: { catalog: 0, ledger: 0 },
       has_more: { catalog: false, ledger: false },
     });
@@ -188,7 +188,7 @@ describe("被踢设备（§4.5）", () => {
     const { shop, app, cas, fam2 } = await kicked();
     const r = await syncOk(app, cas.token, { epoch: shop.epoch, cursors: { catalog: 0, ledger: 0 } });
     expect(r.device).toEqual({ role: "cashier", label: "小王", revoked: true });
-    expect(r.changes).toEqual({ products: [], barcodes: [], removed: [], entries: [], batches: [], lots: [] });
+    expect(r.changes).toEqual({ products: [], barcodes: [], removed: [], entries: [], batches: [], lots: [], redeems: [] });
     // 被踢的家用设备也不发店里的快没货提醒线（S25）
     const rf = await syncOk(app, fam2.token, { epoch: shop.epoch, cursors: { catalog: 0, ledger: 0 } });
     await app.close();

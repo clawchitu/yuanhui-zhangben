@@ -152,6 +152,8 @@ const PLAN_6_1: Record<string, string> = {
   "POST /v1/account/delete-cancel": "ADAD",
   "op:sale_batch": "AAAA",
   "op:void": "AAAH",
+  // H10 换购：同卖出
+  "op:redeem": "AAAA",
   "op:product_upsert[quick]": "AAAA",
   "op:product_upsert[full]": "ADAH",
   "op:product_edit": "ADAH",

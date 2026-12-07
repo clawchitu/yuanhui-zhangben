@@ -28,6 +28,7 @@ import type { Identity } from "../auth/permissions.ts";
 import { applyBarcodeLink, applyBarcodeUnlink, applyProductEdit, applyProductUpsert, type ApplyContext, type Outcome } from "./catalog.ts";
 import { applyOpening, applySaleBatch, applyStockIn } from "../ledger/apply.ts";
 import { applyVoid, voidTargetSale } from "../ledger/void.ts";
+import { applyRedeem } from "../ledger/redeem.ts";
 import { applyCount } from "../ledger/count.ts";
 import { applyReviewComplete } from "../ledger/costfix.ts";
 import { applyExpiryDispose, applyLotSnooze } from "../ledger/lots.ts";
@@ -92,10 +93,11 @@ export const HANDLERS: Record<OpType, Handler> = {
   product_review_complete: applyReviewComplete as Handler,
   expiry_dispose: applyExpiryDispose as Handler,
   lot_snooze: applyLotSnooze as Handler,
+  redeem: applyRedeem as Handler,
 };
 
 /** 记账类 op：预检查之后写库再出 22xxx 只能是服务器自己错了，整个请求 500，不单个拒收（§14 S04-14、S05-4 第三层） */
-export const LEDGER_OPS: ReadonlySet<OpType> = new Set<OpType>(["sale_batch", "void", "stock_in", "opening", "product_review_complete", "count", "expiry_dispose", "lot_snooze"]);
+export const LEDGER_OPS: ReadonlySet<OpType> = new Set<OpType>(["sale_batch", "void", "stock_in", "opening", "product_review_complete", "count", "expiry_dispose", "lot_snooze", "redeem"]);
 
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;

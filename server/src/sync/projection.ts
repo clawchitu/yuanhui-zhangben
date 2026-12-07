@@ -1,6 +1,6 @@
 // 按角色裁剪（§4.2「在 sync/projection.ts 一处实现」、§3.4、§6 第②条）。
 // 一律用白名单挑键：收银员的响应里被裁的键根本不出现（不是置空）。行的形状对应契约 openapi.yaml 的
-// Product / ProductBarcode / Removed / Entry / SaleBatch / StockLot。
+// Product / ProductBarcode / Removed / Entry / SaleBatch / StockLot / Redeem。
 //
 // 收银员（scope = cashier_projection）拿不到：product_private 的任何字段（库存、货值、进价、low_at、保质期设置、盘点时间），
 // 任何进货 / 盘点 / 损耗流水（只有卖出），别的手机的流水，保质期批次，cogs_fen / value_delta_fen / unit_cost_fen / cost_missing，
@@ -11,7 +11,7 @@ import type { Database } from "../db.ts";
 export type Scope = "full_store" | "cashier_projection";
 export const SCOPES: readonly Scope[] = ["full_store", "cashier_projection"];
 
-/** 手机本地保留多少天的流水（§3.4）：家用 35 天全店；收银员 2 天、只有本机的卖出。按上海时区的日历日算，含今天。 */
+/** 手机本地保留多少天的流水（§3.4）：家用 35 天全店；收银员 2 天、只有本机的卖出和换购。按上海时区的日历日算，含今天。 */
 export const LEDGER_DAYS: Record<Scope, number> = { full_store: 35, cashier_projection: 2 };
 
 type Row<T extends keyof Database> = Selectable<Database[T]>;
@@ -144,6 +144,27 @@ export function batchOut(b: Row<"sale_batches">) {
     occurred_at: iso(b.occurred_at),
     received_at: iso(b.received_at),
     rev: int(b.rev),
+  };
+}
+
+/**
+ * 换购（H10，契约 Redeem）。行里没有成本字段，家用和收银员同形（收银员只查得到本机的，见 pull.ts）；
+ * flags 和收银员的流水一样只留与这一笔本身有关的三个标记。
+ */
+export function redeemOut(r: Row<"redeems"> & { device_label: string | null }) {
+  const f = (r.flags ?? {}) as Record<string, unknown>;
+  return {
+    id: r.id,
+    op_id: r.op_id,
+    reverses_id: r.reverses_id,
+    amount_fen: int(r.amount_fen),
+    device_id: r.device_id,
+    ...(r.device_label !== null ? { device_label: r.device_label } : {}),
+    occurred_at: iso(r.occurred_at),
+    received_at: iso(r.received_at),
+    voided_at: isoOrNull(r.voided_at),
+    flags: Object.fromEntries((["clock_adjusted", "late_from_revoked", "recovered"] as const).filter((k) => f[k] !== undefined).map((k) => [k, f[k]])),
+    rev: int(r.rev),
   };
 }
 

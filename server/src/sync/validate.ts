@@ -24,6 +24,7 @@ export const OP_TYPES = [
   "count",
   "expiry_dispose",
   "lot_snooze",
+  "redeem",
 ] as const;
 export type OpType = (typeof OP_TYPES)[number];
 

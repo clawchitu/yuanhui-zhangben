@@ -4,6 +4,7 @@
 // 必要时 cost_adjust 归位；原行打 voided_at。算法全在 cost.ts 的 voidEntry，这里只读库、写库。
 // 同一行产生的流水 seq 相邻递增（assertLedger 的 cost_fix 冲销断言依赖它）。已撤销的行跳过：撤销两次第二次无操作。
 // 找不到 target、target 是冲销行或自动生成的行（cost_adjust、cost_fix）→ rejected invalid 并留档。
+// target.redeem_id（换购，§14 H10）：不碰 entries / products，只在 redeems 里打 voided_at、加冲销行（redeem.ts 的 voidRedeem）。
 import type { Kysely, Selectable } from "kysely";
 import type { Database } from "../db.ts";
 import type { StoreTx } from "../sync/lock.ts";
@@ -12,11 +13,12 @@ import type { Outcome } from "../sync/catalog.ts";
 import { raw, VOIDABLE, type Draft, type EntryType } from "./cost.ts";
 import { addToEarliestLot, onVoid, wasLateCompensated } from "./lots.ts";
 import { bad, guarded, loadProduct, stateOf, writeStep, type LedgerContext } from "./apply.ts";
+import { loadRedeem, voidRedeem } from "./redeem.ts";
 
 type EntryRow = Selectable<Database["entries"]>;
 
 interface VoidPayload {
-  target: { batch_id?: string; entry_id?: string };
+  target: { batch_id?: string; entry_id?: string; redeem_id?: string };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,11 +26,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * 权限判定要的事实（§6 第③条，permissions.json op:void 的 own_device_sale、sale_day_eq_server_receive_day）：
  * 被撤销的卖出是哪台设备记的、什么时候记的。整批看批次头（批内每一行与批次头同设备、同时间）；
- * 单行只认原始的卖出行（冲销行、进货等返回 undefined → 收银员按「不满足」拒）。payload 还没过 schema，id 格式不对就当找不到。
+ * 单行只认原始的卖出行（冲销行、进货等返回 undefined → 收银员按「不满足」拒）。换购（redeem_id）同卖出：只认原行，看它的设备和时间。
+ * target 同时带几个键的，权限之后的 schema 校验（oneOf、additionalProperties:false）一律拒 invalid，到不了应用。payload 还没过 schema，id 格式不对就当找不到。
  */
 export async function voidTargetSale(tx: { trx: Kysely<Database>; storeId: string }, payload: unknown): Promise<{ deviceId: string; occurredAt: Date } | undefined> {
   const t = (payload as VoidPayload | undefined)?.target;
   if (!t || typeof t !== "object") return undefined;
+  if (typeof t.redeem_id === "string" && UUID.test(t.redeem_id)) {
+    const r = await loadRedeem(tx, t.redeem_id);
+    return r && r.reverses_id === null ? { deviceId: r.device_id, occurredAt: r.occurred_at } : undefined;
+  }
   if (typeof t.batch_id === "string" && UUID.test(t.batch_id)) {
     const b = await tx.trx.selectFrom("sale_batches").select(["device_id", "occurred_at"]).where("store_id", "=", tx.storeId).where("id", "=", t.batch_id.toLowerCase()).executeTakeFirst();
     return b && { deviceId: b.device_id, occurredAt: b.occurred_at };
@@ -92,6 +99,7 @@ async function voidOne(tx: StoreTx, ctx: LedgerContext, e: EntryRow) {
 
 export async function applyVoid(tx: StoreTx, ctx: LedgerContext, p: VoidPayload): Promise<Outcome> {
   return guarded(tx, new Remap(), async () => {
+    if (p.target.redeem_id !== undefined) return voidRedeem(tx, ctx, p.target.redeem_id);
     const base = tx.trx.selectFrom("entries").selectAll().where("store_id", "=", tx.storeId);
     let rows: EntryRow[];
     if (p.target.batch_id !== undefined) {

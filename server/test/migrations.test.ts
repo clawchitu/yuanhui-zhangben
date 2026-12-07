@@ -1,8 +1,13 @@
 // 验收：迁移在空库上跑通且可重复执行；§3 全部表、列齐全，与契约一致。
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { listMigrations, migrate } from "../src/db.ts";
+import { listMigrations, migrate, MIGRATIONS_DIR } from "../src/db.ts";
+import { makeApp } from "./helpers/auth.ts";
+import { makeFastShop } from "./helpers/ledger.ts";
+import { op, syncOk, upsertFull } from "./helpers/sync.ts";
 import { createTestDb, type TestDb } from "./helpers/db.ts";
 import { CONTRACTS_DIR, loadOpenApi } from "./helpers/contract.ts";
 
@@ -29,6 +34,12 @@ const S09_TABLES: Record<string, string[]> = {
 // S22d 的商品图候选表（全局、不分店，与 barcode_catalog 一样不进 §3 的表格），字段以 migrations/0005_catalog_image_candidates.sql 为准
 const S22D_TABLES: Record<string, string[]> = {
   catalog_image_candidates: ["barcode", "idx", "source_url", "state", "cid", "object_key", "attempts", "next_try_at", "last_error", "fetched_at"],
+};
+
+// H10 的换购表：计划 §3.3 的表格里有这一行（口径 PR h10-redeem-docs），但那个 PR 和本 PR 谁先合不一定，
+// 所以字段在这里手抄一份（以 migrations/0008_redeems.sql 为准）；计划里有了就再和计划核对一遍（下面的用例里 SPEC 覆盖它）
+const H10_TABLES: Record<string, string[]> = {
+  redeems: ["id", "store_id", "op_id", "reverses_id", "amount_fen", "device_id", "occurred_at", "received_at", "voided_at", "voided_by_device", "flags", "rev"],
 };
 
 // 索引：名字 → 定义里必须出现的片段（结构回归保护，Codex 审核意见）
@@ -71,6 +82,12 @@ const INDEXES: Record<string, string> = {
   entries_batch_idx: "(store_id, batch_id) WHERE (batch_id IS NOT NULL)",
   entries_op_idx: "(store_id, op_id)",
   entries_device_idx: "(store_id, device_id, occurred_at)",
+  redeems_pkey: "(store_id, id)",
+  redeems_store_rev_key: "UNIQUE INDEX redeems_store_rev_key ON redeems USING btree (store_id, rev)",
+  redeems_reverses_key: "UNIQUE INDEX redeems_reverses_key ON redeems USING btree (store_id, reverses_id) WHERE (reverses_id IS NOT NULL)",
+  redeems_occurred_idx: "(store_id, occurred_at)",
+  redeems_op_idx: "(store_id, op_id)",
+  redeems_device_idx: "(store_id, device_id, occurred_at)",
   stock_lots_pkey: "(store_id, id)",
   stock_lots_store_rev_key: "UNIQUE INDEX stock_lots_store_rev_key ON stock_lots USING btree (store_id, rev)",
   stock_lots_open_idx: "(store_id, product_id, expiry_date",
@@ -152,12 +169,14 @@ describe("迁移", () => {
   });
 
   it("§3 的每张表、每个字段都在（从计划解析），没有多余的表和列", async () => {
-    expect(Object.keys(SPEC).length).toBe(15);
+    expect(Object.keys(SPEC).filter((t) => t !== "redeems").length).toBe(15);
     expect(SPEC.lot_moves).toEqual(["store_id", "entry_id", "lot_id", "qty"]);
     expect(SPEC.ops).toContain("resolved_by_device");
     const cols = await columns(t);
-    expect(Object.keys(cols).sort()).toEqual([...Object.keys(SPEC), ...Object.keys(S09_TABLES), ...Object.keys(S22D_TABLES), "schema_migrations"].sort());
-    for (const [table, fields] of Object.entries({ ...SPEC, ...S09_TABLES, ...S22D_TABLES })) {
+    // H10_TABLES 在前：计划里已经有 redeems 时以计划为准（同名键被 SPEC 盖掉），两处不一致会在这里红
+    const all = { ...H10_TABLES, ...SPEC, ...S09_TABLES, ...S22D_TABLES };
+    expect(Object.keys(cols).sort()).toEqual([...Object.keys(all), "schema_migrations"].sort());
+    for (const [table, fields] of Object.entries(all)) {
       expect(Object.keys(cols[table]).sort(), table).toEqual([...fields].sort());
     }
   });
@@ -231,6 +250,7 @@ describe("迁移", () => {
     const derived: Record<string, string[]> = {
       Product: ["archived", "private"],
       Entry: ["device_label"],
+      Redeem: ["device_label"],
     };
     const check = (schemaName: string, props: object, table: string) => {
       for (const k of Object.keys(props)) {
@@ -244,6 +264,125 @@ describe("迁移", () => {
     check("Entry", s.Entry.properties, "entries");
     check("SaleBatch", s.SaleBatch.properties, "sale_batches");
     check("StockLot", s.StockLot.properties, "stock_lots");
+    check("Redeem", s.Redeem.properties, "redeems");
     check("Removed", s.Removed.properties, "removed");
+  });
+});
+
+// H10：0008 在有数据的库上执行（线上就是这种情况）。先只迁到 0007，用真实的同步写路径造一份账，再迁 0008。
+describe("0008 换购：在已有数据的库上迁移", () => {
+  let t: TestDb;
+  let old: string;
+  beforeAll(async () => {
+    t = await createTestDb({ migrate: false });
+    old = mkdtempSync(join(tmpdir(), "yh-mig-"));
+    for (const f of listMigrations()) if (f.name < "0008") cpSync(join(MIGRATIONS_DIR, f.name), join(old, f.name));
+  });
+  afterAll(async () => {
+    rmSync(old, { recursive: true, force: true });
+    await t.drop();
+  });
+
+  const TABLES = ["stores", "accounts", "devices", "pairing_tokens", "products", "product_barcodes", "product_aliases", "ops", "sale_batches", "entries", "stock_lots", "lot_moves", "removed", "image_jobs"];
+  async function dump() {
+    const out: Record<string, unknown[]> = {};
+    for (const name of TABLES) out[name] = (await t.pool.query(`SELECT to_jsonb(x) AS j FROM ${name} x ORDER BY to_jsonb(x)::text`)).rows.map((r) => r.j);
+    return out;
+  }
+  const opsTypeChecks = async () =>
+    (await t.pool.query<{ conname: string; def: string }>(
+      `SELECT c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_class k ON k.oid = c.conrelid JOIN pg_namespace n ON n.oid = k.relnamespace
+        WHERE n.nspname = $1 AND k.relname = 'ops' AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%type = ANY%'`,
+      [t.schema],
+    )).rows;
+
+  it("迁移前造的老数据（每种 op、流水、批次、撤销、被拒的留档）逐行不变；只执行 0008；第二次没有新的迁移；之后能记换购，乱写的 type 仍被 CHECK 拒", async () => {
+    expect(await migrate(t.pool, old)).toEqual(listMigrations().filter((f) => f.name < "0008").map((f) => f.name));
+    // 0001 里那条匿名 CHECK 的名字（迁移按定义找它，这里把线上会遇到的名字钉住）
+    expect((await opsTypeChecks()).map((c) => c.conname)).toEqual(["ops_type_check"]);
+    const shop = await makeFastShop(t.kysely);
+    const app = makeApp(t);
+    const u = upsertFull({ extra: { track_expiry: true } });
+    const pid = u.payload.product_id as string;
+    const [entry, batch, lotEntry] = [randomUUID(), randomUUID(), randomUUID()];
+    const ops = [
+      u,
+      op("product_edit", { product_id: pid, price_fen: 350 }),
+      op("barcode_link", { barcode: "16900000000019", product_id: pid, pack_qty: 24, unit_name: "箱" }),
+      op("barcode_unlink", { barcode: "16900000000019", product_id: pid }),
+      op("opening", { entry_id: randomUUID(), product_id: pid, counted_qty: 10, unit_cost_fen: 100 }),
+      op("stock_in", { entry_id: lotEntry, product_id: pid, barcode: "6900000000001", pack_qty: 1, pack_count: 5, unit_cost_fen: 120, expiry_date: "2027-03-01" }),
+      op("sale_batch", { batch_id: batch, paid_total_fen: 600, lines: [{ entry_id: entry, product_id: pid, barcode: "6900000000001", name: "x", unit_name: "个", pack_qty: 1, pack_count: 2, unit_price_fen: 350 }] }),
+      op("void", { target: { entry_id: entry } }),
+      op("count", { entry_id: randomUUID(), product_id: pid, counted_qty: 1, base_qty: 0, base_ver: 0 }), // 版本过时：rejected stale 留档
+      op("product_review_complete", { entry_id: randomUUID(), product_id: pid, unit_cost_fen: 100, counted_qty: 1, base_ver: 0 }),
+      op("expiry_dispose", { lot_id: randomUUID(), handle_ver: 0, actual_qty: 1, action: "discard", entry_id: randomUUID() }),
+      op("lot_snooze", { lot_id: randomUUID(), handle_ver: 0, actual_qty: 1, days: 3 }),
+    ];
+    const r = await syncOk(app, shop.family.token, { epoch: shop.epoch, ops, pull: false });
+    expect(r.results.map((x: { status: string }) => x.status).slice(0, 8)).toEqual(Array(8).fill("applied"));
+    const before = await dump();
+    expect(new Set((before.ops as Array<{ type: string }>).map((o) => o.type)).size).toBe(12);
+    expect(before.entries!.length).toBeGreaterThanOrEqual(4);
+    expect(before.stock_lots!.length).toBeGreaterThanOrEqual(1);
+
+    expect(await migrate(t.pool)).toEqual(["0008_redeems.sql"]);
+    expect(await dump()).toEqual(before);
+    expect(await migrate(t.pool)).toEqual([]);
+    expect(await migrate(t.pool)).toEqual([]);
+    expect(await dump()).toEqual(before);
+    const checks = await opsTypeChecks();
+    expect(checks.map((c) => c.conname)).toEqual(["ops_type_check"]);
+    expect(checks[0]!.def).toContain("'redeem'");
+
+    // 迁移后：老数据还能撤销、能记换购；ops.type 乱写仍被拒
+    const rid = randomUUID();
+    const after = await syncOk(app, shop.family.token, {
+      epoch: shop.epoch,
+      ops: [op("redeem", { redeem_id: rid, amount_fen: 800 }), op("void", { target: { redeem_id: rid } }), op("void", { target: { batch_id: batch } })],
+    });
+    expect(after.results.map((x: { status: string }) => x.status)).toEqual(["applied", "applied", "applied"]);
+    expect(after.changes.redeems).toHaveLength(2);
+    await app.close();
+    await expect(
+      t.pool.query(
+        "INSERT INTO ops (id, store_id, device_id, type, payload, payload_hash, occurred_at, status, result) VALUES ($1, $2, $3, 'bogus', '{}', 'x', now(), 'applied', '{}')",
+        [randomUUID(), shop.storeId, shop.family.id],
+      ),
+    ).rejects.toMatchObject({ code: "23514", constraint: "ops_type_check" });
+  });
+
+  it("redeems 的约束：原行金额必须为正、冲销行必须为负且指向原行；一行最多冲销一次；冲销行不能再被撤销；rev 店内唯一；金额不超过上限", async () => {
+    const shop = await makeFastShop(t.kysely);
+    const opId = randomUUID();
+    await t.pool.query(
+      "INSERT INTO ops (id, store_id, device_id, type, payload, payload_hash, occurred_at, status, result) VALUES ($1, $2, $3, 'redeem', '{}', 'x', now(), 'applied', '{}')",
+      [opId, shop.storeId, shop.family.id],
+    );
+    let rev = 1000;
+    const ins = (o: { id?: string; amount: number; reverses?: string | null; voided?: boolean; rev?: number }) =>
+      t.pool.query(
+        `INSERT INTO redeems (id, store_id, op_id, reverses_id, amount_fen, device_id, occurred_at, voided_at, voided_by_device, rev)
+         VALUES ($1, $2, $3, $4, $5, $6, now(), $7, $8, $9)`,
+        [o.id ?? randomUUID(), shop.storeId, opId, o.reverses ?? null, o.amount, shop.family.id, o.voided ? new Date() : null, o.voided ? shop.family.id : null, o.rev ?? ++rev],
+      );
+    const a = randomUUID();
+    await ins({ id: a, amount: 800, rev: 2000 });
+    await expect(ins({ amount: 0 })).rejects.toMatchObject({ code: "23514" });
+    await expect(ins({ amount: -5 })).rejects.toMatchObject({ code: "23514", constraint: "redeems_sign_check" });
+    await expect(ins({ amount: 5, reverses: a })).rejects.toMatchObject({ code: "23514", constraint: "redeems_sign_check" });
+    await expect(ins({ amount: 100_000_000 })).rejects.toMatchObject({ code: "23514" });
+    await expect(ins({ amount: -5, reverses: randomUUID() })).rejects.toMatchObject({ code: "23503", constraint: "redeems_reverses_fkey" });
+    await expect(ins({ amount: 5, rev: 2000 })).rejects.toMatchObject({ code: "23505", constraint: "redeems_store_rev_key" });
+    await expect(ins({ id: a, amount: 5 })).rejects.toMatchObject({ code: "23505", constraint: "redeems_pkey" });
+    await ins({ amount: -800, reverses: a });
+    await expect(ins({ amount: -800, reverses: a })).rejects.toMatchObject({ code: "23505", constraint: "redeems_reverses_key" });
+    await expect(ins({ amount: -1, reverses: a, voided: true })).rejects.toMatchObject({ code: "23514", constraint: "redeems_voided_consistent" });
+    await expect(t.pool.query("UPDATE redeems SET voided_at = now() WHERE id = $1", [a])).rejects.toMatchObject({ code: "23514", constraint: "redeems_voided_consistent" });
+    // 别的店的 op / 设备不能被引用（复合外键带 store_id）
+    const other = await makeFastShop(t.kysely);
+    await expect(
+      t.pool.query("INSERT INTO redeems (id, store_id, op_id, amount_fen, device_id, occurred_at, rev) VALUES ($1, $2, $3, 5, $4, now(), 1)", [randomUUID(), other.storeId, opId, other.family.id]),
+    ).rejects.toMatchObject({ code: "23503" });
   });
 });
