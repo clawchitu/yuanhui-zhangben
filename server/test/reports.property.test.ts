@@ -38,6 +38,11 @@ type Gen =
 
 const P = 3;
 const tArb = fc.double({ min: 0, max: 1, noNaN: true }).map((x) => Math.floor(T0 + x * SPAN));
+/**
+ * 换购和撤销换购的时间：27 天里均匀挑一天的中午（tArb 偏向两头，换购和它的冲销行很少单独落在没有别的账的日子，
+ * 07c「只有换购 / 只有换购冲销行的日子」就测不到）。每组的 op 数上限从 22 加到 30：加了两种 op 以后原有各项的出现次数不被冲淡。
+ */
+const voidDayArb = fc.constantFrom(...Array.from({ length: 27 }, (_, i) => T0 + i * 86_400_000 + 12 * 3_600_000)).filter((t) => t <= NOW);
 const genArb: fc.Arbitrary<Gen> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ k: fc.constant("stock_in" as const), p: fc.nat(P - 1), n: fc.integer({ min: 1, max: 30 }), unit: fc.integer({ min: 0, max: 500 }), expiry: fc.boolean(), t: tArb }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("opening" as const), p: fc.nat(P - 1), n: fc.integer({ min: 0, max: 30 }), cost: fc.option(fc.integer({ min: 0, max: 400 }), { nil: null }), t: tArb }) },
@@ -54,10 +59,10 @@ const genArb: fc.Arbitrary<Gen> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ k: fc.constant("count" as const), p: fc.nat(P - 1), delta: fc.integer({ min: -5, max: 5 }), t: tArb }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("review" as const), p: fc.nat(P - 1), n: fc.integer({ min: 0, max: 20 }), cost: fc.integer({ min: 0, max: 400 }), t: tArb }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("dispose" as const), p: fc.nat(P - 1), actual: fc.integer({ min: 0, max: 5 }), action: fc.constantFrom("discard" as const, "return" as const), t: tArb }) },
-  { weight: 3, arbitrary: fc.record({ k: fc.constant("redeem" as const), amount: fc.constantFrom(100, 500, 800, 1500, 1, 99_999_999), t: tArb }) },
-  { weight: 3, arbitrary: fc.record({ k: fc.constant("void_redeem" as const), target: fc.nat(), t: tArb }) },
+  { weight: 2, arbitrary: fc.record({ k: fc.constant("redeem" as const), amount: fc.constantFrom(100, 500, 800, 1500, 1, 99_999_999), t: fc.oneof(tArb, voidDayArb) }) },
+  { weight: 1, arbitrary: fc.record({ k: fc.constant("void_redeem" as const), target: fc.nat(), t: voidDayArb }) },
 );
-const scenarioArb = fc.record({ gens: fc.array(genArb, { minLength: 4, maxLength: 22 }), order: fc.array(fc.nat(), { minLength: 22, maxLength: 22 }) });
+const scenarioArb = fc.record({ gens: fc.array(genArb, { minLength: 4, maxLength: 30 }), order: fc.array(fc.nat(), { minLength: 30, maxLength: 30 }) });
 
 type Scenario = { gens: Gen[]; order: number[] };
 async function run(s: Scenario) {
@@ -206,7 +211,7 @@ describe("报表性质测试（§5.3）", () => {
     console.log("覆盖统计", JSON.stringify(seen));
     if (RUNS >= 100) {
       for (const k of ["type:sale", "type:stock_in", "type:opening", "type:count", "type:cost_fix", "type:cost_adjust", "type:expire_loss", "type:supplier_return", "reversal", "cost_missing", "late_comp", "cross_month_void",
-        "redeem", "redeem_reversal", "cross_month_redeem_void", "redeem_only_day"]) {
+        "redeem", "redeem_reversal", "cross_month_redeem_void", "redeem_only_day", "redeem_reversal_only_day"]) {
         expect(seen[k] ?? 0, k).toBeGreaterThan(0);
       }
     }

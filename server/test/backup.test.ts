@@ -267,6 +267,56 @@ describe("备份清单里的换购（H10）", () => {
   });
 });
 
+describe("0008 之前拍的备份 + 删除记录（H10）", () => {
+  it("恢复出来的库没有 redeems 表、存档桶里有一条删除记录而那家店还在备份里 → 重放删除不因为表不存在而失败：恢复通过，那家店删干净，别的店不动", { timeout: 120_000 }, async () => {
+    const clock = new TestClock(NOW);
+    const target = await newDatabase();
+    const dir = mkdtempSync(path.join(work, "mig-"));
+    let rdb: Db | undefined;
+    try {
+      rdb = createDb({ connectionString: target.url, searchPath: "public", max: 2 });
+      const id = "20261120T030000Z-0123456789abcdef";
+      expect(await prepareTarget(rdb.kysely, id, false)).toBe("empty");
+      // 相当于 pg_restore 了一份 0008 之前的 dump：只有 0001–0007 的表
+      for (const f of listMigrations()) if (f.name < "0008") cpSync(path.join(MIGRATIONS_DIR, f.name), path.join(dir, f.name));
+      await migrate(rdb.pool, dir);
+      const old = { ...rdb, schema: "public", url: target.url, drop: async () => {} } as TestDb;
+      const book = async () => {
+        const shop = await makeLoginShop(old);
+        const app = makeApp(tdb, { clock, db: rdb });
+        const boss = await login(app, shop.username);
+        const u = upsertFull({ price: 1500 });
+        const at = new Date(clock.t - 3_600_000).toISOString();
+        await shopIO(app, boss.token, shop.epoch).send(u, stockInOp(u.payload.product_id as string, 10, 1100, at), saleOp([{ pid: u.payload.product_id as string, n: 3, price: 1500 }], at).op);
+        await app.close();
+        return shop;
+      };
+      const keep = await book();
+      const doomed = await book();
+      const manifest = legacy(await snapshotOf(rdb, clock.now()));
+      expect(manifest.tables.redeems).toBeUndefined();
+      expect(Object.keys(manifest.stores).sort()).toEqual([keep.storeId, doomed.storeId].sort());
+      const bucket = new MemoryObjectStore();
+      await bucket.put(deletionKey(doomed.storeId), Buffer.from(JSON.stringify({ store_id: doomed.storeId, purged_at: clock.now().toISOString() })), "application/json");
+
+      const rep = await finishRestore(rdb.kysely, bucket, manifest, { dryRun: false });
+      expect(rep).toMatchObject({ dry_run: false, deletions: 1, replayed: [doomed.storeId], epochs_rotated: 1, backup_id: id });
+      expect(rep.notes).toHaveLength(1);
+      expect(await inspectTarget(rdb.kysely)).toMatchObject({ state: "restored", backupId: id });
+      expect((await rdb.kysely.selectFrom("stores").select("id").execute()).map((x) => x.id)).toEqual([keep.storeId]);
+      for (const t of ["devices", "accounts", "entries", "products", "ops", "sale_batches", "product_barcodes"] as const) {
+        expect(await rdb.kysely.selectFrom(t).select("store_id").where("store_id", "=", doomed.storeId).execute(), t).toEqual([]);
+        expect((await rdb.kysely.selectFrom(t).select("store_id").where("store_id", "=", keep.storeId).execute()).length, t).toBeGreaterThan(0);
+      }
+      // 没有凭空建出 redeems 表
+      expect((await sql<{ r: string | null }>`SELECT to_regclass('public.redeems')::text AS r`.execute(rdb.kysely)).rows[0]!.r).toBeNull();
+    } finally {
+      await rdb?.close();
+      await dropDatabase(target.name);
+    }
+  });
+});
+
 describe("备份 → 删库 → 恢复 → 重放删除记录", () => {
   it("和备份清单逐项一致；已注销的店不复活、旧令牌 401；没注销的店换 epoch 后补回备份之后的流水；恢复中可重来，恢复完成后不再清库", { timeout: 120_000 }, async () => {
     const clock = new TestClock(NOW);

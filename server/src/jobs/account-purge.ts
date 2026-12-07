@@ -397,9 +397,9 @@ export async function purgeStore(
 }
 
 /** 删掉一家店在数据库里的全部行（业务数据、设备、导出任务、演示店标记、账号、店）。必须在 withStoreLock 里调 */
-async function deleteStoreRows(tx: StoreTx): Promise<void> {
+async function deleteStoreRows(tx: StoreTx, o: { skipMissingTables?: boolean } = {}): Promise<void> {
   const storeId = tx.storeId;
-  await wipeStoreData(tx);
+  await wipeStoreData(tx, o);
   await tx.trx.deleteFrom("devices").where("store_id", "=", storeId).execute();
   await tx.trx.deleteFrom("export_jobs").where("store_id", "=", storeId).execute();
   await tx.trx.deleteFrom("demo_stores").where("store_id", "=", storeId).execute();
@@ -417,7 +417,8 @@ export async function replayDeletion(db: Kysely<Database>, storeId: string, purg
   const existed = !(await storeGone(db, storeId));
   if (existed) {
     await withStoreLock(db, storeId, async (tx) => {
-      await deleteStoreRows(tx);
+      // 恢复出来的库可能比现在的代码老（0008 之前的备份没有 redeems 表）：业务表不存在的跳过
+      await deleteStoreRows(tx, { skipMissingTables: true });
     });
   }
   await db
