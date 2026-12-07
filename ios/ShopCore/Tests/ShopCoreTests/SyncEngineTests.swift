@@ -31,16 +31,18 @@ final class SyncEngineTests: XCTestCase, @unchecked Sendable {
     func response(ops: [[String: Any]], status: String = "applied", code: String? = nil, cursor: Int = 10,
                   products: [[String: Any]] = [], batches: [[String: Any]] = [], entries: [[String: Any]] = [],
                   deletePending: String? = nil, moreCatalog: Bool = false, barcodes: [[String: Any]] = [],
-                  moreLedger: Bool = false) throws -> Data {
+                  moreLedger: Bool = false, redeems: [[String: Any]]? = nil, ledgerCursor: Int? = nil) throws -> Data {
         var results: [[String: Any]] = []
         for o in ops { var r: [String: Any] = ["id": o["id"]!, "status": status]; if let code { r["code"] = code }; results.append(r) }
         var obj: [String: Any] = [
             "results": deletePending == nil ? results : [],
             "changes": ["products": products, "barcodes": barcodes, "removed": [], "entries": entries, "batches": batches, "lots": []],
-            "cursors": ["catalog": cursor, "ledger": cursor], "has_more": ["catalog": moreCatalog, "ledger": moreLedger],
+            "cursors": ["catalog": cursor, "ledger": ledgerCursor ?? cursor], "has_more": ["catalog": moreCatalog, "ledger": moreLedger],
             "total_products": 312, "server_time": "2026-11-22T10:00:00.000Z", "epoch": epoch.uuidString.lowercased(), "min_build": 0,
             "device": ["role": "family", "label": "柜台手机", "revoked": false], "store": ["name": "元辉烟酒店"]]
         if let deletePending { obj["delete_pending_until"] = deletePending }
+        // 换购（H10）：不给就不带这个键（H10 之前的服务器就是这样）
+        if let redeems, var changes = obj["changes"] as? [String: Any] { changes["redeems"] = redeems; obj["changes"] = changes }
         return try JSONSerialization.data(withJSONObject: obj)
     }
 

@@ -66,7 +66,8 @@ public struct SaleBatchPayload: OpPayload, Hashable {
 
 public struct VoidPayload: OpPayload, Hashable {
     public static let opType = OpType.void
-    public enum Target: Hashable, Sendable { case batch(UUID), entry(UUID) }
+    /// `redeem`：撤一笔换购（H10，`{"redeem_id": …}`）
+    public enum Target: Hashable, Sendable { case batch(UUID), entry(UUID), redeem(UUID) }
     public let target: Target
     public init(target: Target) { self.target = target }
 
@@ -75,6 +76,7 @@ public struct VoidPayload: OpPayload, Hashable {
         switch target {
         case .batch(let id): t.put("batch_id", id)
         case .entry(let id): t.put("entry_id", id)
+        case .redeem(let id): t.put("redeem_id", id)
         }
         return .object([("target", t.value)])
     }

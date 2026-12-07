@@ -5,7 +5,7 @@ import GRDB
 //
 // - 推：outbox 里当前会话的 pending op 按 seq 取，≤200 个且按 `op_json` 字节累加不超过 `maxBatchBytes`（§14 S04-13），
 //   单个 op 总放得下；字节原样拼进请求体，重发字节不变。
-// - 拉：catalog、ledger 两条流各自分页（`has_more` 为真就继续）。首次同步 catalog 拉到底就记 `catalogDone`，
+// - 拉：catalog、ledger（流水、批次头、保质期批次、换购）两条流各自分页（`has_more` 为真就继续）。首次同步 catalog 拉到底就记 `catalogDone`，
 //   界面据此进首页开卖，ledger 在后台继续。
 // - 原子提交：一次响应 = 记每个 op 的结果 + 改写 remap + 写变更 + 推进游标 + epoch，**同一个事务**；
 //   压缩在提交之后做（PR #9 Fable 约束）。本类型的方法都是同步阻塞的，调用方不许在主线程调。
@@ -111,6 +111,19 @@ public struct SyncResponse: Decodable, Sendable {
         public let closedAt: String?
         public let handleVer: Int64
     }
+    /// 换购（H10，契约 `Redeem`）：两种角色同形，没有成本字段。原行 `amountFen > 0`、`reversesId` 为空；冲销行相反
+    public struct Redeem: Decodable, Sendable {
+        public let id: UUID
+        public let opId: UUID?
+        public let reversesId: UUID?
+        public let amountFen: Int64
+        public let deviceId: UUID
+        public let deviceLabel: String?
+        public let occurredAt: String
+        public let voidedAt: String?
+        public let flags: Flags?
+        public let rev: Int64
+    }
     public struct Changes: Decodable, Sendable {
         public let products: [Product]
         public let barcodes: [Barcode]
@@ -118,6 +131,20 @@ public struct SyncResponse: Decodable, Sendable {
         public let entries: [Entry]
         public let batches: [Batch]
         public let lots: [Lot]
+        /// 换购（H10）。H10 之前的服务器没有这个键，没有就当空
+        public let redeems: [Redeem]
+
+        enum CodingKeys: String, CodingKey { case products, barcodes, removed, entries, batches, lots, redeems }
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            products = try c.decode([Product].self, forKey: .products)
+            barcodes = try c.decode([Barcode].self, forKey: .barcodes)
+            removed = try c.decode([Removed].self, forKey: .removed)
+            entries = try c.decode([Entry].self, forKey: .entries)
+            batches = try c.decode([Batch].self, forKey: .batches)
+            lots = try c.decode([Lot].self, forKey: .lots)
+            redeems = try c.decodeIfPresent([Redeem].self, forKey: .redeems) ?? []
+        }
     }
     public struct Cursors: Codable, Sendable, Equatable {
         public var catalog: Int64
@@ -312,6 +339,8 @@ extension LocalDB {
                         UPDATE entry SET flags = json_set(COALESCE(flags, '{}'), '$.rejected', json('true'))
                         WHERE op_id = ? AND seq IS NULL
                         """, arguments: [res.id.uuidString])
+                    // 换购同理（H10）：被拒的 void 退掉撤销标记和临时冲销行；被拒的 redeem 打 rejected 标记
+                    try Self.rollBackRejectedRedeem(db, opId: res.id)
                 }
                 // 确认了、但商品流还没拉到底：增减先留着，等这些商品的新基线（见第 3 步之后）
                 if st == .applied, db.changesCount > 0, r.hasMore.catalog {
@@ -373,6 +402,7 @@ extension LocalDB {
                     DELETE FROM entry WHERE seq IS NULL AND reverses_entry_id IS NOT NULL
                       AND op_id IN (SELECT id FROM outbox WHERE store_id = ? AND status = 'applied')
                     """, arguments: [store.uuidString])
+                try Self.dropSettledRedeemReversals(db, store: store)
             }
             try faultHook?(.midSyncCommit)
             // 4. 游标、epoch、状态
@@ -506,6 +536,8 @@ extension LocalDB {
                                  try e.voidedAt.map(normalizeTimestamp), flags])
             if let l = e.deviceLabel, e.deviceId != s.deviceId { labels[e.deviceId] = l }
         }
+        // 换购（H10）：和流水同一条 ledger 流、同一个游标
+        try applyPulledRedeems(db, c.redeems, session: s, labels: &labels)
         for (id, label) in labels {
             try db.execute(sql: "INSERT INTO device_label (device_id, label) VALUES (?, ?) ON CONFLICT(device_id) DO UPDATE SET label = excluded.label",
                            arguments: [id.uuidString, label])

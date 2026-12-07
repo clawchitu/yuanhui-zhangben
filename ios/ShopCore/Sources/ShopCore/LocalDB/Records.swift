@@ -12,7 +12,7 @@ import GRDB
 // 本机这几行（按 `op_id` 删 `seq` 为空的行）。成本、货值只在服务器算（§1）；冲销行的 `cogs_fen`、`value_delta_fen`
 // 只在原行本来就有（从服务器拉下来的）时取反，本机记的卖出原行这两列为空，冲销行也为空。
 
-/// 撤哪些：整笔卖出，或一行（§4.3 `void.target`）
+/// 撤哪些：整笔卖出、一行流水，或一笔换购（§4.3 `void.target`）
 public typealias VoidTarget = VoidPayload.Target
 
 /// 撤销的结果。`alreadyVoided`：要撤的都撤过了，第二次什么也不做（§4.4「撤销两次」），不写 op。
@@ -143,10 +143,11 @@ public struct RecordCard: Hashable, Sendable, Identifiable {
     }
 }
 
-/// 07c 的一行：某一天记了几笔、卖了多少（实收，含当天的撤销）
+/// 07c 的一行：某一天记了几笔、卖了多少（实收，含当天的撤销；笔数和金额都含换购，H10）
 public struct LedgerDay: Hashable, Sendable, Identifiable {
     public let day: CalendarDate
     public let count: Int
+    /// 那天的「卖了」= 卖出实收 + 换购（与服务器 07c 的 `amount_fen`、日报 `sold_fen` 同口径）
     public let saleFen: Int64
     public var id: String { day.description }
 }
@@ -321,6 +322,11 @@ extension LocalDB {
 
     /// 07c「更早」：前天往前、本地有的天（家用本地 35 天，§3.4），每天一行，只列笔数 > 0 或金额非零的日子（§14 S07-7）。
     /// 笔数 = 当天原行的不同 op 个数（§14 S07-1）；金额 = 当天卖出的实收合计（含当天的冲销行，撤销算在撤销那天）。
+    ///
+    /// 换购（H10）照同一做法，与服务器 `entryDays` 一致：笔数加当天换购**原行**的不同 op 个数（记了又撤的仍算，撤销本身不算）；
+    /// 金额加当天 Σ `redeem.amount_fen`，**含冲销行**，冲销行按自己的 `occurred_at`（撤销时间）归日；「笔数 > 0 或金额非零」
+    /// 按加上换购以后的数判。这里按 Σ 算而不按「未撤销的原行」算，是因为要把撤销记在撤销那天；只有家用 / 审核走到这里
+    /// （收银员直接返回空），家用收得到全店所有冲销行，Σ 是完整的。
     public func ledgerDays(now: Date = Date()) throws -> [LedgerDay] {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
@@ -339,10 +345,24 @@ extension LocalDB {
                   AND (flags IS NULL OR COALESCE(json_extract(flags, '$.rejected'), 0) = 0)
                 GROUP BY d ORDER BY d DESC
                 """, arguments: [from, to])
-            return try rows.compactMap { r in
-                let n: Int = r["n"], fen: Int64 = r["fen"]
+            var byDay: [String: (n: Int, fen: Int64)] = [:]
+            for r in rows { byDay[r["d"]] = (r["n"], r["fen"]) }
+            let redeems = try Row.fetchAll(db, sql: """
+                SELECT substr(occurred_at, 1, 10) AS d,
+                  COUNT(DISTINCT CASE WHEN reverses_id IS NULL THEN COALESCE(op_id, id) END) AS n,
+                  COALESCE(SUM(amount_fen), 0) AS fen
+                FROM redeem WHERE occurred_at BETWEEN ? AND ?
+                  AND (flags IS NULL OR COALESCE(json_extract(flags, '$.rejected'), 0) = 0)
+                GROUP BY d
+                """, arguments: [from, to])
+            for r in redeems {
+                let d: String = r["d"], old = byDay[d] ?? (0, 0)
+                byDay[d] = (old.n + (r["n"] as Int), try Checked.add(old.fen, r["fen"]))
+            }
+            return try byDay.keys.sorted(by: >).compactMap { d in
+                let (n, fen) = byDay[d]!
                 guard n > 0 || fen != 0 else { return nil }
-                return LedgerDay(day: try CalendarDate(r["d"] as String), count: n, saleFen: fen)
+                return LedgerDay(day: try CalendarDate(d), count: n, saleFen: fen)
             }
         }
     }
@@ -356,6 +376,7 @@ extension LocalDB {
     }
 
     /// 撤销（08「整笔都撤销」/「只撤这样」）：原行打 `voided_at`，追加冲销行，写 `void` op 和库存增减，同一个事务。
+    /// 撤换购（`.redeem(id)`，H10）同一个记法，不动库存，见 `voidRedeem`。
     @discardableResult
     public func void(_ target: VoidTarget, opId: UUID = UUID(), at now: Date = Date()) throws -> VoidOutcome {
         let op = Op(id: opId, occurredAt: now, payload: VoidPayload(target: target))
@@ -379,6 +400,8 @@ extension LocalDB {
                       EntryAmounts.voidable.contains(t)
                 else { throw invalid("冲销行和自动生成的流水不能撤销") }
                 rows = [r]
+            case .redeem(let id):
+                return try self.voidRedeem(db, id, op: op, session: s, ts: ts, today: today)
             }
             if !s.holdsPrivateData {
                 // 收银员：只能本机的、今天的卖出（服务器按收到那天再判一次）

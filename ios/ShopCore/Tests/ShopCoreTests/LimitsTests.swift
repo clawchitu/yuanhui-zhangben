@@ -57,6 +57,12 @@ final class LimitsTests: XCTestCase {
         XCTAssertInvalid(try LotSnoozePayload(lotId: uuid(1), handleVer: 0, actualQty: 1, days: 366))
         XCTAssertInvalid(try ProductUpsertPayload.quick(productId: p, barcode: "", name: "x", priceFen: Fen(1)))
         XCTAssertInvalid(try ProductUpsertPayload.quick(productId: p, barcode: "1", name: String(repeating: "长", count: 201), priceFen: Fen(1)))
+        // 换购（H10）：1…99,999,999 分，0 元不能记
+        XCTAssertInvalid(try RedeemPayload(redeemId: uuid(1), amountFen: .zero))
+        XCTAssertInvalid(try RedeemPayload(redeemId: uuid(1), amountFen: Fen(-1)))
+        XCTAssertInvalid(try RedeemPayload(redeemId: uuid(1), amountFen: Fen(Limits.maxFen + 1)))
+        XCTAssertNoThrow(try RedeemPayload(redeemId: uuid(1), amountFen: Fen(1)))
+        XCTAssertNoThrow(try RedeemPayload(redeemId: uuid(1), amountFen: Fen(Limits.maxFen)))
         XCTAssertInvalid(try ProductEditPayload(productId: p))     // 一个字段都不改
         XCTAssertInvalid(try CalendarDate("2026-02-29"))
         XCTAssertNoThrow(try CalendarDate("2028-02-29"))
