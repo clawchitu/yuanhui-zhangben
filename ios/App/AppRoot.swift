@@ -352,7 +352,7 @@ struct AppRoot: View {
         let tally = try db.pendingTally()
         figures.pendingCount = tally.total
         figures.livePendingCount = tally.total
-        figures.lastRecord = HomeFigures.LastRecord.today(try db.lastRecord(), now: Date())
+        figures.lastRecord = HomeFigures.LastRecord.today(try db.lastRecordItem(), now: Date())
         let model = AppModel(db: db, session: session, figures: figures)
         model.services = services
         model.accountName = services?.username(deviceId: session.deviceId)
@@ -414,7 +414,7 @@ struct AppRoot: View {
         // S20：-uiRecords 装上稿子 07a / 07b / 07c 的账，首页「刚记的」和待传笔数都从库里取
         let liveRecent = try UIFixture.installRecords(into: db, session: session, args: args)
         if liveRecent {
-            figures.lastRecord = HomeFigures.LastRecord.today(try db.lastRecord(), now: UIFixture.designNow)
+            figures.lastRecord = HomeFigures.LastRecord.today(try db.lastRecordItem(), now: UIFixture.designNow)
             let t = try db.pendingTally(now: UIFixture.designNow)
             figures.pendingCount = t.total; figures.livePendingCount = t.total
         }

@@ -1,14 +1,20 @@
 import ShopCore
 import SwiftUI
 
-/// 首页：家用 = 01（卖出、进货、看账 / 商品 / 更多、提醒条、刚记的），收银员 = 02（只有卖出、我刚记的、齿轮）。
+/// 首页：家用 = 01（卖出、进货、换购、看账 / 商品 / 更多、提醒条、刚记的），收银员 = 02（卖出、换购、我刚记的、齿轮）。
 /// 入口按能力表出（§6.2）；25a 的「N 笔待传」提醒条在「快过期」上面。右上角的同步状态能点，进「待传的账」。
-/// 大卡片、三个小按钮、「记错了」是固定尺寸（主按钮类），其余文字走动态字号；放不下时整页可以滚动。
+/// 大卡片、「换购」条、三个小按钮、「记错了」是固定尺寸（主按钮类），其余文字走动态字号；放不下时整页可以滚动。
+/// 「换购」（§14 H10）不是一页：点了从底下弹出 `RedeemPanel`，记完收起、「刚记的」换成这一笔。
 struct HomeView: View {
     @Environment(AppModel.self) private var model
 
     private var caps: Capabilities { model.capabilities }
     private var isCashierLayout: Bool { model.layout == .cashier }
+    @State private var redeemOpen = false
+    #if DEBUG
+    /// 截图夹具 -uiRedeemOpen <键>：首页一出来就弹换购面板并按这几个键（「-」= 一个键都不按）
+    @State private var redeemFixtureKeys = UIFixture.value(for: "-uiRedeemOpen", in: ProcessInfo.processInfo.arguments)
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,9 +40,29 @@ struct HomeView: View {
             }
         }
         .background(Tokens.Palette.paper.ignoresSafeArea())
-        .onAppear { model.refreshRecent() }
+        .onAppear {
+            model.refreshRecent()
+            #if DEBUG
+            if redeemFixtureKeys != nil, caps.has(.redeem) { redeemOpen = true }
+            #endif
+        }
+        .sheet(isPresented: $redeemOpen) { redeemPanel }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("page.home")
+    }
+
+    private var redeemPanel: some View {
+        var keys: String?
+        #if DEBUG
+        keys = redeemFixtureKeys
+        #endif
+        return RedeemPanel(db: model.db, clock: { [model] in model.now }, fixtureKeys: keys, onSaved: { _ in
+            redeemOpen = false
+            model.refreshRecent()
+        }, onCancel: { redeemOpen = false })
+        #if DEBUG
+        .onDisappear { redeemFixtureKeys = nil }
+        #endif
     }
 
     @ViewBuilder private var content: some View {
@@ -53,6 +79,7 @@ struct HomeView: View {
                                systemImage: "shippingbox", color: Tokens.Palette.stock, big: false)
                     .frame(minHeight: 150, maxHeight: 195)
             }
+            if caps.has(.redeem) { redeemButton }
             smallButtons
             if !isCashierLayout { Spacer(minLength: 0) }
             if let r = model.figures.lastRecord { RecentCard(record: r, cashier: isCashierLayout) }
@@ -242,6 +269,39 @@ struct HomeView: View {
         }
     }
 
+    // MARK: 换购
+
+    /// 整宽一条：左边大字「换购」，右边一句说明。朱红浅底 + 朱红描边（和「卖出」一样是收钱），高度固定不随字号变
+    private var redeemButton: some View {
+        Button { redeemOpen = true } label: {
+            HStack(alignment: .center, spacing: 14) {
+                Text("换购")
+                    .font(.system(size: 30, weight: .heavy))
+                    .tracking(3)
+                    .fixedSize()
+                Text("收了换购的钱，点这里记")
+                    .font(.system(size: 20, weight: .regular))
+                    // 窄屏（iPhone SE）放不下时缩一点字，不折成两行
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.system(size: 20, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Tokens.Palette.ink)
+            .padding(.leading, 22)
+            .padding(.trailing, 16)
+            .frame(maxWidth: .infinity)
+            .frame(height: 68)
+            .background(Tokens.Palette.sellTint, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.button).strokeBorder(Tokens.Palette.sell, lineWidth: 2.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityLabel("换购，收了换购的钱，点这里记")
+        .accessibilityIdentifier("home.redeem")
+    }
+
     // MARK: 看账 / 商品 / 更多
 
     @ViewBuilder private var smallButtons: some View {
@@ -352,7 +412,7 @@ struct RecentCard: View {
                 .foregroundStyle(Tokens.Palette.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(record.kind) \(record.itemCount) 样")
+                Text(record.itemCount.map { "\(record.kind) \($0) 样" } ?? record.kind)
                     .font(TypeScale.body.weight(.bold))
                     .foregroundStyle(Tokens.Palette.ink)
                     .fixedSize()

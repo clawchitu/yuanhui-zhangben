@@ -95,7 +95,11 @@ final class PendingModel {
     }
 
     /// 一行：「19:32 卖出 农夫山泉 等 3 样 · 5 件 · ¥53.00」；昨天「昨天 19:32」，更早「11月23日 19:32」
+    /// 换购没有商品和件数，金额直接跟在后面：「19:40 换购 ¥8.00」（和首页「刚记的」一个说法，H10）
     static func rowText(_ e: PendingEntry, now: Date) -> String {
+        if e.type == .redeem, let a = e.amountFen {
+            return "\(e.timeText(now: now)) \(e.kindText) ¥\(Money.yuanString(Int(a)))"
+        }
         let head = [e.timeText(now: now), e.kindText, e.namesText].compactMap { $0 }.joined(separator: " ")
         var tail: [String] = []
         if let q = e.quantity { tail.append([String(q), e.unitName].compactMap { $0 }.joined(separator: " ")) }

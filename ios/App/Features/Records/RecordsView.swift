@@ -9,6 +9,7 @@ struct RecordsView: View {
     @State private var model: RecordsModel
     let route: Route
     let undoLast: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(db: LocalDB, cashier: Bool, route: Route, clock: @escaping () -> Date) {
         _model = State(initialValue: RecordsModel(db: db, cashier: cashier, clock: clock))
@@ -38,6 +39,15 @@ struct RecordsView: View {
         .sheet(item: $model.undoCard) { card in
             UndoSheet(card: card, canUndo: model.canUndo(card), onUndoLine: { model.undo(.entry($0)) },
                       onUndoAll: { model.undoAll(card) }, onCancel: { model.undoCard = nil })
+                // 抽屉是新的呈现层，不继承根视图上大字模式夹的字号范围，把这一页当时的字号带进去（同 `ConfirmSheetModifier`）
+                .dynamicTypeSize(typeSize)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $model.undoRedeem) { r in
+            RedeemUndoSheet(redeem: r, canUndo: model.canUndo(r), onUndo: { model.undo(r.voidTarget) },
+                            onCancel: { model.undoRedeem = nil })
+                .dynamicTypeSize(typeSize)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
@@ -61,7 +71,7 @@ struct RecordsView: View {
     }
 
     private var hint: String {
-        if model.cashier { return "只能撤这台手机今天记的卖出。昨天的找家里人" }
+        if model.cashier { return "只能撤这台手机今天记的卖出和换购。昨天的找家里人" }
         if model.showsDayList { return "点哪天看哪天，撤销和今天一样" }
         if let d = model.openDay { return "\(RecordsModel.dayTitle(d))，记错了就点「撤销」" }
         return "记错了就点「撤销」，再重新记一遍"
@@ -91,7 +101,7 @@ struct RecordsView: View {
     }
 
     @ViewBuilder private var cardList: some View {
-        if model.cards.isEmpty {
+        if model.items.isEmpty {
             Text(model.cashier ? "今天还没记账" : "这天没有记账")
                 .font(TypeScale.body)
                 .foregroundStyle(Tokens.Palette.ink2)
@@ -99,9 +109,16 @@ struct RecordsView: View {
                 .padding(.top, 40)
                 .accessibilityIdentifier("records.empty")
         }
-        ForEach(Array(model.cards.enumerated()), id: \.element.id) { i, card in
-            RecordCardView(card: card, showDevice: !model.cashier, canUndo: model.canUndo(card)) { model.undoCard = card }
-                .accessibilityIdentifier("records.card.\(i)")
+        ForEach(Array(model.items.enumerated()), id: \.element.id) { i, item in
+            Group {
+                switch item {
+                case .card(let card):
+                    RecordCardView(card: card, showDevice: !model.cashier, canUndo: model.canUndo(card)) { model.askUndo(item) }
+                case .redeem(let r):
+                    RedeemCardView(redeem: r, showDevice: !model.cashier, canUndo: model.canUndo(r)) { model.askUndo(item) }
+                }
+            }
+            .accessibilityIdentifier("records.card.\(i)")
         }
     }
 
@@ -266,7 +283,16 @@ struct RecordCardView: View {
         }
     }
 
-    @ViewBuilder private var trailing: some View {
+    private var trailing: some View { RecordCardTrailing(struck: struck, canUndo: canUndo, onUndo: onUndo) }
+}
+
+/// 卡片右下角：撤过的写「已撤销」，能撤的出「撤销」按钮（流水卡、换购卡共用）
+struct RecordCardTrailing: View {
+    let struck: Bool
+    let canUndo: Bool
+    let onUndo: () -> Void
+
+    var body: some View {
         if struck {
             Text("已撤销").font(.system(size: 22, weight: .bold)).foregroundStyle(Tokens.Palette.ink2).fixedSize()
                 .accessibilityIdentifier("records.voided")
@@ -284,6 +310,51 @@ struct RecordCardView: View {
             .buttonStyle(PressDimStyle())
             .accessibilityIdentifier("records.undo")
         }
+    }
+}
+
+/// 07a / 07b 的换购卡（H10）：「换购」+ 时间 + 哪台手机（家用），下面是金额；没有商品行。撤销、没记上的显示同流水卡
+struct RedeemCardView: View {
+    let redeem: RedeemRecord
+    let showDevice: Bool
+    let canUndo: Bool
+    let onUndo: () -> Void
+
+    private var struck: Bool { redeem.voided }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                // 卖出是朱红方块、进货是靛青圆角块；换购也是收钱，用朱红圆点
+                Circle().fill(Tokens.Palette.sell).frame(width: 16, height: 16).accessibilityHidden(true)
+                Text("换购").font(.system(size: 24, weight: .bold)).fixedSize()
+                    .accessibilityIdentifier("records.redeem")
+                Text(redeem.time).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2).fixedSize()
+                if redeem.rejected {
+                    Text("没记上").font(TypeScale.secondary.weight(.bold)).foregroundStyle(Tokens.Palette.sell)
+                        .fixedSize()
+                        .accessibilityIdentifier("records.rejected")
+                }
+                if showDevice {
+                    Text(redeem.deviceLabel).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("records.device")
+                }
+            }
+            .foregroundStyle(Tokens.Palette.ink)
+            TrailingAccessoryLayout(spacing: 12) {
+                PriceText(cents: Int(redeem.amountFen), size: 40, color: struck ? Tokens.Palette.ink2 : Tokens.Palette.ink)
+                    .overlay(struck ? Rectangle().fill(Tokens.Palette.ink2).frame(height: 2.5) : nil)
+                    .accessibilityIdentifier("records.amount")
+                RecordCardTrailing(struck: struck, canUndo: canUndo, onUndo: onUndo)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(struck ? Color.clear : Tokens.Palette.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card)
+            .strokeBorder(Tokens.Palette.line, style: StrokeStyle(lineWidth: 1.5, dash: struck ? [6, 5] : [])))
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -335,27 +406,71 @@ struct UndoSheet: View {
                         }
                     }
                 }
-                if canUndo {
-                    Button(action: onUndoAll) {
-                        Label(perLine ? "整笔都撤销" : "撤销这一笔", systemImage: "arrow.uturn.backward")
-                            .font(.system(size: Tokens.FixedFontSize.primaryButton, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, minHeight: Tokens.Size.primaryButton)
-                            .background(Tokens.Palette.ink, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                    }
-                    .buttonStyle(PressDimStyle())
-                    .accessibilityIdentifier("undo.all")
-                } else {
-                    Text("这笔不能在这台手机上撤，找家里人").font(TypeScale.body).foregroundStyle(Tokens.Palette.ink2)
+                UndoSheetButtons(allTitle: perLine ? "整笔都撤销" : "撤销这一笔", canUndo: canUndo, onUndoAll: onUndoAll, onCancel: onCancel)
+            }
+            .foregroundStyle(Tokens.Palette.ink)
+            .padding(20)
+        }
+        .background(Tokens.Palette.card.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("undo.sheet")
+    }
+}
+
+/// 08 底下的两个按钮：黑底的「撤销这一笔 / 整笔都撤销」和「不撤了」（流水卡、换购共用）
+struct UndoSheetButtons: View {
+    let allTitle: String
+    let canUndo: Bool
+    let onUndoAll: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        if canUndo {
+            Button(action: onUndoAll) {
+                Label(allTitle, systemImage: "arrow.uturn.backward")
+                    .font(.system(size: Tokens.FixedFontSize.primaryButton, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: Tokens.Size.primaryButton)
+                    .background(Tokens.Palette.ink, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+            }
+            .buttonStyle(PressDimStyle())
+            .accessibilityIdentifier("undo.all")
+        } else {
+            Text("这笔不能在这台手机上撤，找家里人").font(TypeScale.body).foregroundStyle(Tokens.Palette.ink2)
+        }
+        Button(action: onCancel) {
+            Text("不撤了").font(.system(size: Tokens.FixedFontSize.primaryButton, weight: .bold))
+                .foregroundStyle(Tokens.Palette.ink)
+                .frame(maxWidth: .infinity, minHeight: Tokens.Size.primaryButtonMedium)
+                .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.button).strokeBorder(Tokens.Palette.ink, lineWidth: 2.5))
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityIdentifier("undo.cancel")
+    }
+}
+
+/// 换购的 08（H10）：单笔样式，「撤销这一笔？」+ 哪台手机几点记的、收了多少 + 「撤销这一笔」「不撤了」
+struct RedeemUndoSheet: View {
+    let redeem: RedeemRecord
+    let canUndo: Bool
+    let onUndo: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("撤销这一笔？").font(.system(size: 30, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(RecordsModel.undoSubtitle(redeem)).font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("undo.subtitle")
+                Divider().overlay(Tokens.Palette.line)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("换购").font(TypeScale.body.weight(.medium)).fixedSize()
+                    Spacer(minLength: 8)
+                    PriceText(cents: Int(redeem.amountFen), size: 34)
                 }
-                Button(action: onCancel) {
-                    Text("不撤了").font(.system(size: Tokens.FixedFontSize.primaryButton, weight: .bold))
-                        .foregroundStyle(Tokens.Palette.ink)
-                        .frame(maxWidth: .infinity, minHeight: Tokens.Size.primaryButtonMedium)
-                        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.button).strokeBorder(Tokens.Palette.ink, lineWidth: 2.5))
-                }
-                .buttonStyle(PressDimStyle())
-                .accessibilityIdentifier("undo.cancel")
+                UndoSheetButtons(allTitle: "撤销这一笔", canUndo: canUndo, onUndoAll: onUndo, onCancel: onCancel)
             }
             .foregroundStyle(Tokens.Palette.ink)
             .padding(20)
