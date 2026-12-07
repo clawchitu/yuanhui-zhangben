@@ -93,7 +93,7 @@ extension LocalDB {
         }
     }
 
-    /// 修剪本地流水：家用留 35 天，收银员留本机 2 天（按上海日历天）。还绑着未确认 op 的流水不删。
+    /// 修剪本地流水和换购：家用留 35 天，收银员留本机 2 天（按上海日历天）。还绑着未确认 op 的不删。
     @discardableResult
     public func trimLedger(now: Date = Date()) throws -> Int {
         var cal = Calendar(identifier: .gregorian)
@@ -111,6 +111,11 @@ extension LocalDB {
                 n += db.changesCount
             }
             try db.execute(sql: "DELETE FROM sale_batch WHERE id NOT IN (SELECT batch_id FROM entry WHERE batch_id IS NOT NULL)")
+            // 换购（H10）范围同流水，不计入返回的行数（返回值是修剪掉的流水行数）
+            try db.execute(sql: "DELETE FROM redeem WHERE occurred_at < ? \(keepPending)", arguments: [Op.formatTimestamp(cutoff), store])
+            if !s.holdsPrivateData {
+                try db.execute(sql: "DELETE FROM redeem WHERE device_id <> ? \(keepPending)", arguments: [s.deviceId.uuidString, store])
+            }
             return n
         }
     }

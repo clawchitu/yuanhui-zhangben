@@ -71,6 +71,7 @@ final class OpsSchemaTests: XCTestCase {
             ("lot_snooze", op(25, try LotSnoozePayload(lotId: uuid(0x401), handleVer: 1, actualQty: 2, days: 3))),
             ("redeem 最小", op(27, try RedeemPayload(redeemId: uuid(0x501), amountFen: Fen(1)))),
             ("redeem 上限", op(28, try RedeemPayload(redeemId: uuid(0x502), amountFen: Fen(99_999_999)))),
+            ("void redeem", op(29, VoidPayload(target: .redeem(uuid(0x501))))),
         ]
     }
 
@@ -124,6 +125,28 @@ final class OpsSchemaTests: XCTestCase {
         XCTAssertEqual(Self.validator.validate(try JV.parse(op.encoded())), [])
         XCTAssertEqual(try PackConversion(product: PackConversionTests.cola, barcode: rec).unitPrice(), Fen(1800))   // ¥3.00 × 6
         XCTAssertInvalid(try BarcodeRecord(barcode: "1", productId: uuid(1), packQty: 1, unitName: "瓶", packPriceFen: Fen(200)))
+    }
+
+    /// H10：`redeem` 和撤换购的 `void` 编码出来和 contracts/examples/ops-valid.json 里的样例逐键一致
+    /// （样例的 occurred_at 不带毫秒，时间那一项按同一时刻比）
+    func testRedeemAndVoidRedeemMatchContractExamples() throws {
+        let valid = try loadJSON("contracts/examples/ops-valid.json") as! [[String: Any]]
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-19T10:15:00+08:00"))
+        let mine: [Op] = [
+            Op(id: uuid(0x24), occurredAt: at, payload: try RedeemPayload(redeemId: uuid(0x501), amountFen: Fen(100))),
+            Op(id: uuid(0x25), occurredAt: at, payload: try RedeemPayload(redeemId: uuid(0x502), amountFen: Fen(99_999_999))),
+            Op(id: uuid(0x26), occurredAt: at, payload: VoidPayload(target: .redeem(uuid(0x501)))),
+        ]
+        for op in mine {
+            let example = try XCTUnwrap(valid.first { ($0["id"] as? String) == op.id.uuidString.lowercased() }, "样例里有这一条")
+            var got = try XCTUnwrap(try JSONSerialization.jsonObject(with: op.encoded()) as? [String: Any])
+            XCTAssertEqual(got["occurred_at"] as? String, "2026-11-19T10:15:00.000+08:00")
+            got["occurred_at"] = example["occurred_at"]
+            XCTAssertEqual(got as NSDictionary, example as NSDictionary, op.type.rawValue)
+        }
+        guard case .object(let kv) = VoidPayload(target: .redeem(uuid(0x501))).json, case .object(let target)? = kv.first?.1
+        else { return XCTFail() }
+        XCTAssertEqual(target.map(\.0), ["redeem_id"], "target 只有 redeem_id 一个键")
     }
 
     func testOnlineOnlyOps() {

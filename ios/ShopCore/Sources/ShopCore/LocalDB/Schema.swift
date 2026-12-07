@@ -4,7 +4,7 @@ import GRDB
 /// RFC 3339 文本（固定 +08:00、毫秒，等宽，按字符串比较就是按时间比较）。
 ///
 /// 分两类：
-/// - **投影**：`product product_private barcode sale_batch entry lot` 和 `meta` 里的游标、epoch。
+/// - **投影**：`product product_private barcode sale_batch entry lot redeem` 和 `meta` 里的游标、epoch。
 ///   退出、被踢、换角色、换账号时整体清空（§3.4、§4.5）。
 /// - **outbox**：待传和已确认（保留 14 天）的 op。每条绑定产生它时的店、设备、令牌引用，**不可改绑**
 ///   （触发器拦截）；旧会话留下的未确认 op 就是恢复队列。换身份时不清。
@@ -226,11 +226,38 @@ enum LocalSchema {
                 ALTER TABLE session ADD COLUMN logged_out INTEGER NOT NULL DEFAULT 0;
                 """)
         }
+        // H10 换购（§3.4 `redeem`、§14 H10）：不带商品、不动库存的一笔收入，不进 `entry`。照 `entry` 的习惯：
+        // `rev` 是服务器的变更序号，本机未确认的行为空（相当于 `entry.seq`）；`op_id` 是产生这一行的 op（原行 = redeem，
+        // 冲销行 = void）；冲销行 `reverses_id` 指向原行、金额取反。手机名照流水放 `device_label` 表。
+        // 范围同 `entry`：家用最近 35 天全店；收银员只留本机最近 2 天的（落库时挡别机的行，`trimLedger` 再修剪）。
+        // 行里没有成本字段，收银员不用另加触发器。
+        //
+        // 同时清掉 `ledger` 游标重拉一遍：旧版不认识 `redeems[]`、游标已经越过的换购行要补回来。重拉对流水、批次头、
+        // 保质期批次都是按 id 覆盖（`applyChanges`），本机在途的撤销和没传的账不受影响；`catalog` 游标不动。
+        m.registerMigration("v6-redeem") { db in
+            try db.execute(sql: """
+                CREATE TABLE redeem (
+                  id          TEXT PRIMARY KEY,
+                  rev         INTEGER,               -- 服务器的变更序号；本机未确认的为空
+                  op_id       TEXT,
+                  reverses_id TEXT,                  -- 冲销行指向原行；原行为空
+                  amount_fen  INTEGER NOT NULL,      -- 原行 > 0，冲销行 < 0
+                  device_id   TEXT NOT NULL,
+                  occurred_at TEXT NOT NULL,
+                  voided_at   TEXT,
+                  flags       TEXT
+                );
+                CREATE INDEX redeem_occurred ON redeem(occurred_at);
+                CREATE INDEX redeem_reverses ON redeem(reverses_id);
+                CREATE INDEX redeem_op ON redeem(op_id);
+                DELETE FROM meta WHERE key = 'cursor.ledger';
+                """)
+        }
         return m
     }
 
     /// 投影表（清空顺序照外键）
-    static let projectionTables = ["device_label", "entry", "sale_batch", "lot", "barcode_pending", "barcode", "product_private", "product"]
+    static let projectionTables = ["device_label", "redeem", "entry", "sale_batch", "lot", "barcode_pending", "barcode", "product_private", "product"]
     /// meta 里属于投影的键
     static let projectionMetaKeys = [MetaKey.catalogCursor, .ledgerCursor, .serverEpoch, .lastSyncAt, .catalogDone, .serverTimeAtSync,
                                      .deletePendingUntil, .lowStockDefault]

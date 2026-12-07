@@ -12,7 +12,7 @@ public struct PendingEntry: Hashable, Sendable, Identifiable {
     /// 数量：卖出 = 一共几件；进货 = 几件（箱 / 条 / 瓶）；期初 = 几个基本单位；整件码 = 一件几个
     public let quantity: Int64?
     public let unitName: String?
-    /// 金额（分）：卖出 = 实收；进货 = 进货总价；登记商品 / 改价 = 卖价
+    /// 金额（分）：卖出 = 实收；进货 = 进货总价；登记商品 / 改价 = 卖价；换购 = 收的钱
     public let amountFen: Int64?
     /// 改商品只改了卖价（显示成「改价」）
     public let priceOnlyEdit: Bool
@@ -157,6 +157,7 @@ extension LocalDB {
             let unit_cost_fen: Int64?
             let price_fen: Int64?
             let counted_qty: Int64?
+            let amount_fen: Int64?
         }
         let payload: Payload
     }
@@ -232,7 +233,9 @@ extension LocalDB {
             unit = try baseUnit(p.product_id)
         case .barcodeUnlink:
             names = try productName(p.product_id).map { [$0] } ?? []
-        case .void, .expiryDispose, .lotSnooze, .redeem:  // 换购的金额等本地库 v6（H10 后续 PR）再接
+        case .redeem:  // 换购（H10）：没有商品、没有件数，只有金额
+            amount = p.amount_fen
+        case .void, .expiryDispose, .lotSnooze:
             break
         }
         return PendingEntry(id: seq, occurredAt: at, type: type, names: names, quantity: qty, unitName: unit,

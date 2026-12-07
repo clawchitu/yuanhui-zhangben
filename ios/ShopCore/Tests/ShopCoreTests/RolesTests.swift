@@ -34,7 +34,7 @@ final class RolesTests: XCTestCase {
     /// 验收：收银员没有进货、看账、商品等能力
     func testCashierCapabilities() {
         let c = Capabilities(role: .cashier)
-        XCTAssertEqual(c.granted, [.sell, .void, .quickRegister, .barcodeLookup])
+        XCTAssertEqual(c.granted, [.sell, .void, .quickRegister, .barcodeLookup, .redeem])
         for cap: Capability in [.stockIn, .viewReports, .manageProducts, .fullRegister, .opening, .reviewComplete,
                                 .count, .expiry, .pairing, .manageDevices, .renameDevice, .account, .heldOps, .productImages] {
             XCTAssertFalse(c.has(cap), "收银员不该有 \(cap)")
@@ -44,6 +44,10 @@ final class RolesTests: XCTestCase {
         // 临时登记只能带名称和卖价（§4.3，服务器按 quick_only 拒多带的字段）
         XCTAssertEqual(c.conditions[.quickRegister], ["quick_only"])
         XCTAssertTrue(c.canSend(.saleBatch))
+        // 换购（H10）同卖出：能记，不带条件；撤换购走 void 那一行（本机、当天）
+        XCTAssertTrue(c.canSend(.redeem))
+        XCTAssertTrue(c.has(.redeem))
+        XCTAssertNil(c.conditions[.redeem])
         XCTAssertTrue(c.canSend(.productUpsert, quick: true))
         XCTAssertFalse(c.canSend(.productUpsert, quick: false))
         XCTAssertFalse(c.canSend(.stockIn))
@@ -63,8 +67,11 @@ final class RolesTests: XCTestCase {
     func testRevokedHasNoInteractiveCapability() {
         let c = Capabilities(role: .revoked)
         // 被踢设备只在恢复队列里补传卖出和临时登记（有条件），界面上什么都不给
-        XCTAssertEqual(c.granted, [.sell, .quickRegister])
+        XCTAssertEqual(c.granted, [.sell, .quickRegister, .redeem])
         XCTAssertEqual(c.conditions[.sell], ["occurred_at_lte_revoked_at", "within_revoke_window"])
+        // 换购（H10）同卖出：被踢前记的补传直接入账；撤销不行（暂存）
+        XCTAssertEqual(c.conditions[.redeem], ["occurred_at_lte_revoked_at", "within_revoke_window"])
+        XCTAssertFalse(c.canSend(.void))
     }
 
     /// §14 S12-3：库存 / 进价可见性由 sync:pull 的 scope 推出，不借用进货能力

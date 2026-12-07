@@ -62,6 +62,36 @@ import Testing
         #expect(stub.requests.first?.path == "/v1/reports/month")
     }
 
+    /// H10：日报、月报顶层的 `redeem_fen`；H10 之前的服务器没有这个键，当 0
+    @Test func redeemFenDecodesAndDefaultsToZero() async throws {
+        @Sendable func withRedeem(_ json: String, _ fen: Int) -> String { #"{"redeem_fen":\#(fen),"# + json.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst() }
+        let d = JSONDecoder()
+        #expect(try d.decode(ReportToday.self, from: Data(Self.today.utf8)).redeemFen == .zero)
+        #expect(try d.decode(ReportMonth.self, from: Data(Self.month.utf8)).redeemFen == .zero)
+        let t = try d.decode(ReportToday.self, from: Data(withRedeem(Self.today, 2300).utf8))
+        #expect(t.redeemFen == Fen(2300) && t.soldFen == Fen(117_750) && t.count == 2)
+        // 只撤销了别天换购的日子是负数
+        #expect(try d.decode(ReportToday.self, from: Data(withRedeem(Self.today, -100).utf8)).redeemFen == Fen(-100))
+        let m = try d.decode(ReportMonth.self, from: Data(withRedeem(Self.month, 45_600).utf8))
+        #expect(m.redeemFen == Fen(45_600) && m.soldFen == Fen(2_347_400) && m.daily.count == 2)
+        #expect(m.reconciliation.rows.count == 6)
+        // 走网络层也一样
+        let stub = try LocalStub { r in .init(status: 200, body: withRedeem(r.path.contains("today") ? Self.today : Self.month, 800)) }
+        defer { stub.stop() }
+        let api = client(stub.base)
+        #expect(try await api.reportToday(token: "t").redeemFen == Fen(800))
+        #expect(try await api.reportMonth(token: "t").redeemFen == Fen(800))
+    }
+
+    /// 月报除 `redeem_fen` 外各键仍是必填（手写解码没有把别的键放松）
+    @Test func monthStillRequiresEveryOtherKey() throws {
+        let obj = try #require(try JSONSerialization.jsonObject(with: Data(Self.month.utf8)) as? [String: Any])
+        for key in obj.keys {
+            var o = obj; o[key] = nil
+            #expect(throws: DecodingError.self, "\(key)") { _ = try JSONDecoder().decode(ReportMonth.self, from: try JSONSerialization.data(withJSONObject: o)) }
+        }
+    }
+
     /// 收银员（403）、没连上：抛错，不给一份空账
     @Test func forbiddenAndTransportThrow() async throws {
         let stub = try LocalStub { _ in .init(status: 403, body: #"{"code":"forbidden"}"#) }
