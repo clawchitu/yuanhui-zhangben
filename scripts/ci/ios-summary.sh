@@ -4,6 +4,7 @@
 #
 # 用法（在仓库根下）：
 #   scripts/ci/ios-summary.sh --log <xcodebuild.log> [--phases <文件>] [--mode full|select] [--now <秒>]
+#   scripts/ci/ios-summary.sh --mark <阶段名>     往 $PHASES 追加一行「阶段名<TAB>现在」；写不进去也退出 0（度量不许影响红绿）
 #   scripts/ci/ios-summary.sh --self-test
 # --phases：每行「阶段名<TAB>开始时间（date +%s）」，按时间先后；一个阶段的时长 = 下一行的时间 − 这一行的时间，
 #           最后一个阶段算到 --now（不给就是现在）。
@@ -51,7 +52,11 @@ summary() {
   tsv=$(mktemp -t ios-summary)
   if [ -n "$log" ] && [ -f "$log" ]; then cases "$log" > "$tsv"; fi
 
-  echo "### 这一轮时间花在哪${mode:+（$mode）}"
+  # macOS 自带的 bash 3.2 在 UTF-8 locale 下，变量名后面紧跟中文或全角符号时会把它的字节并进变量名，报 unbound variable：
+  # 本文件里这种地方一律写成 ${变量}，也不用 ${mode:+（…）} 这种写法（自检两种 locale 都跑，会拦住）
+  local title="### 这一轮时间花在哪"
+  if [ -n "$mode" ]; then title="${title}（${mode}）"; fi
+  echo "$title"
   echo
 
   # ---- 各阶段 ----
@@ -133,7 +138,7 @@ summary() {
   if [ $total -gt 0 ]; then
     local tm=$((total / 60)) left
     left=$((limit - tm))
-    if [ $tm -ge $budget ]; then
+    if [ $tm -gt $budget ]; then
       echo "> ⚠️ **这一轮 $tm 分钟，超过预算线 $budget 分钟**（上限 $limit 分钟，还剩 $left 分钟）。先给测试减重，不要先调高上限（docs/ci-slim-plan.md）。"
       echo "::warning title=iOS CI 超过预算线::这一轮 $tm 分钟，预算线 $budget 分钟，上限 $limit 分钟，还剩 $left 分钟" >&2
     else
@@ -143,8 +148,25 @@ summary() {
   rm -f "$tsv"
 }
 
+# 记一个阶段的开始时间。任何情况下都退出 0：PHASES 没定义、文件写不进去，都只是少一行记录
+mark() {
+  [ -n "${PHASES:-}" ] || return 0
+  { printf '%s\t%s\n' "$1" "$(date +%s)" >> "$PHASES"; } 2>/dev/null || true
+  return 0
+}
+
 self_test() {
   local d fail=0 out i
+  # 两种 locale 都跑一遍：runner 上没设 locale（C），本机终端是 UTF-8，bash 3.2 对多字节的处理两边不一样
+  if [ -z "${IOS_SUMMARY_SELF_TEST_INNER:-}" ]; then
+    local loc
+    for loc in C en_US.UTF-8; do
+      echo "度量脚本自检（LC_ALL=${loc}）："
+      IOS_SUMMARY_SELF_TEST_INNER=1 LC_ALL=$loc "$BASH" "$0" --self-test || fail=1
+    done
+    [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
+    return 0
+  fi
   d=$(mktemp -d -t ios-summary-test)
   # 真实日志的样子（run 47932541480 里摘的格式）；数字是编的，方便算
   cat > "$d/x.log" <<'EOF'
@@ -166,8 +188,8 @@ EOF
     grep -qxF -- "$2" <<<"$out" && echo "  [对] $1" || { echo "  [错] $1：没有这一行「$2」"; fail=1; }
   }
   hasnt() { grep -qF -- "$2" <<<"$out" && { echo "  [错] $1：不该出现「$2」"; fail=1; } || echo "  [对] $1"; }
-  echo "度量脚本自检："
   out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/x.log" "$d/p.txt" 全量 2260 2>"$d/err")
+  has "标题带模式" "### 这一轮时间花在哪（全量）"
   has "准备 60 秒 = 1.0 分钟" "| 准备 | 1.0 |"
   has "xcodebuild test 900 秒 = 15.0 分钟" "| xcodebuild test | 15.0 |"
   has "最后一个阶段算到现在" "| 清理 | 1.0 |"
@@ -202,21 +224,48 @@ EOF
   done > "$d/big.log"
   echo "Test Case '-[YuanhuiZhangbenUITests.S99UITests testRed]' failed (2.000 seconds)." >> "$d/big.log"
   out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/big.log" "$d/p.txt" 全量 2860 2>/dev/null) || { echo "  [错] 3000 条用例时脚本中途退出"; fail=1; }
+  [ "$(grep -c '^| [0-9][0-9]* | `' <<<"$out")" = 10 ] && echo "  [对] 最慢榜正好 10 行" || { echo "  [错] 最慢榜不是 10 行"; fail=1; }
+  [ "$(grep -m1 '^| [0-9][0-9]* | `' <<<"$out")" = '| 2 | `S99UITests.testRed` | 红 |' ] \
+    && echo "  [对] 最慢榜第一行是最慢的那条（从大到小）" || { echo "  [错] 最慢榜第一行不是最慢的那条"; fail=1; }
   has "3000 条用例时红的用例还在" "- \`S99UITests.testRed\`（2 秒）"
   grep -qF "超过预算线 30 分钟" <<<"$out" && echo "  [对] 3000 条用例时超预算警告还在" || { echo "  [错] 3000 条用例时超预算警告丢了"; fail=1; }
+  # 预算线的边界：正好等于预算线不算超，多一分钟才算（上限 40 → 预算线 30 分钟；阶段从 1000 秒开始）
+  out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" "" 2800 2>/dev/null)
+  hasnt "整轮正好 30 分钟不警告" "超过预算线"
+  out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" "" 2860 2>/dev/null)
+  grep -qF "这一轮 31 分钟，超过预算线 30 分钟" <<<"$out" && echo "  [对] 整轮 31 分钟警告" || { echo "  [错] 整轮 31 分钟没警告"; fail=1; }
+  # 走真的入口（带 set -euo pipefail，和工作流里一样），不只是在命令替换里调函数
+  out=$(IOS_WORKFLOW="$d/w100.yml" "$BASH" "$0" --log "$d/x.log" --phases "$d/p.txt" --mode full --now 2260 2>/dev/null) \
+    && grep -qxF "| **合计** | **21.0** |" <<<"$out" && grep -qxF "### 这一轮时间花在哪（全量）" <<<"$out" \
+    && echo "  [对] 真的入口退出 0，输出完整" || { echo "  [错] 真的入口出错或输出不完整"; fail=1; }
+  out=$("$BASH" "$0" --log "$d/none.log" --phases /dev/null --mode "" 2>/dev/null) && grep -qF "没有读到用例" <<<"$out" \
+    && echo "  [对] 真的入口在没有日志、没有时间记录、模式为空时退出 0" || { echo "  [错] 真的入口在没有日志时出错"; fail=1; }
   # 没有日志、没有时间记录也不报错（编译失败、被取消的那几轮）
   out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/none.log" "$d/none.txt" "" 0 2>/dev/null) \
     && grep -qF "没有读到用例" <<<"$out" && echo "  [对] 没有日志时照常输出" || { echo "  [错] 没有日志时出错"; fail=1; }
+  # 记时间：正常写一行；写不进去、PHASES 没定义都不报错（bash -e 下也不会让所在的步骤失败）
+  ( set -e; PHASES="$d/m.txt"; mark "甲"; mark "乙" ) && [ "$(cut -f1 "$d/m.txt" | tr '\n' ' ')" = "甲 乙 " ] \
+    && grep -qE "^甲	[0-9]+$" "$d/m.txt" && echo "  [对] --mark 追加一行「阶段名<TAB>时间」" || { echo "  [错] --mark 没有写对"; fail=1; }
+  ( set -e; PHASES=/dev/null/phase; mark "甲" ) 2>/dev/null && echo "  [对] --mark 写不进去时退出 0" || { echo "  [错] --mark 写不进去时报错了"; fail=1; }
+  ( set -eu; unset PHASES; mark "甲" ) 2>/dev/null && echo "  [对] --mark 在 PHASES 没定义时退出 0" || { echo "  [错] --mark 在 PHASES 没定义时报错了"; fail=1; }
+  mkdir "$d/dir"; ( set -e; PHASES="$d/dir"; mark "甲" ) 2>/dev/null && echo "  [对] --mark 在 PHASES 是目录时退出 0" || { echo "  [错] --mark 在 PHASES 是目录时报错了"; fail=1; }
+  # 工作流里记时间只许用 --mark，并且每一处都带 || true（脚本本身缺了、没有执行权限也不拦原有步骤）
+  local w=".github/workflows/ios.yml" nm
+  nm=$(grep -c 'ios-summary\.sh --mark ' "$w" || true)
+  [ "$nm" -ge 5 ] && ! grep 'ios-summary\.sh --mark ' "$w" | grep -qv '|| true$' \
+    && echo "  [对] 工作流里 $nm 处 --mark 都带 || true" || { echo "  [错] 工作流里有 --mark 没带 || true（或少于 5 处）"; fail=1; }
+  ! grep -q '>> *"\$PHASES"' "$w" && echo "  [对] 工作流里没有直接往 \$PHASES 写的命令" || { echo "  [错] 工作流里还有直接往 \$PHASES 写的命令"; fail=1; }
   # 上限读的是真的工作流文件
   local real; real=$(timeout_min) && [ "$real" -ge 30 ] && echo "  [对] 读到 $WORKFLOW 的上限 $real 分钟" || { echo "  [错] 读不到 $WORKFLOW 的上限"; fail=1; }
   rm -rf "$d"
-  [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
+  [ $fail -eq 0 ] || exit 1
 }
 
 log="" phases="" mode="" now=""
 case "${1:-}" in
   --self-test) self_test; exit 0 ;;
-  "") sed -n '2,14p' "$0" >&2; exit 2 ;;
+  --mark) mark "${2:-}"; exit 0 ;;
+  "") sed -n '2,15p' "$0" >&2; exit 2 ;;
 esac
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -224,7 +273,7 @@ while [ $# -gt 0 ]; do
     --phases) phases="${2:?}"; shift 2 ;;
     --mode) mode="${2:-}"; shift 2 ;;
     --now) now="${2:?}"; shift 2 ;;
-    *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,15p' "$0" >&2; exit 2 ;;
   esac
 done
 [ -n "$now" ] || now=$(date +%s)
