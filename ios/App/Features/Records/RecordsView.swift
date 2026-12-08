@@ -222,6 +222,13 @@ struct RecordCardView: View {
                     Text(l.quantityText).font(.system(size: 24, weight: .semibold)).strikethrough(l.voided).fixedSize()
                 }
                 .foregroundStyle(l.voided ? Tokens.Palette.ink2 : Tokens.Palette.ink)
+                // 改进价产生的进货卡（§14 H11）：写清楚是改价，原来多少、改成多少、是哪天进的货
+                if let n = l.reprice {
+                    Text(Self.repriceLine(l, n))
+                        .font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2).strikethrough(l.voided)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("record.reprice")
+                }
             }
             TrailingAccessoryLayout(spacing: 12) {
                 amount
@@ -234,6 +241,12 @@ struct RecordCardView: View {
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card)
             .strokeBorder(Tokens.Palette.line, style: StrokeStyle(lineWidth: 1.5, dash: struck ? [6, 5] : [])))
         .accessibilityElement(children: .contain)
+    }
+
+    /// 「改进价 · 每箱 ¥58.00 → ¥85.00 · 11月25日 进的货」
+    static func repriceLine(_ l: RecordLine, _ n: RepriceNote) -> String {
+        let per = (l.packQty ?? 1) > 1 ? (l.unitName.map { "每\($0) " } ?? "") : ""
+        return "改进价 · \(per)¥\(Money.yuanString(Int(n.oldUnitCostFen))) → ¥\(Money.yuanString(Int(n.newUnitCostFen))) · \(CostEditModel.day(n.firstDay)) 进的货"
     }
 
     private var header: some View {

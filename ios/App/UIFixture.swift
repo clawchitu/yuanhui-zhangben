@@ -28,6 +28,8 @@ import ShopCore
 ///   -uiReviewGoods                               S25：两样待确认商品（白象有单件码；另一样卖价 0、没条码）
 ///   -uiReviewOutcome applied|stale               S25：22b 交补全的假通道（不连服务器）；22「补进价」同一个通道
 ///   -uiCostFillGoods                             H05：多登记一样没进价、账上 7 瓶的雪碧（22「补进价」）
+///   -uiRepriceGoods                              H11：青岛啤酒昨天进了 2 箱、每箱 ¥100.80（22「进价记错了？点这里改」）
+///   -uiRepriceOutcome applied|stale|notLatest|lost    H11：改进价交账的假通道（不连服务器，见 `ReviewBackend.repriceFixture`）
 ///   -uiProductsFilter <标签> / -uiProductsQuery <字>  S25：11 进来先选好的标签、搜索框里的字
 ///   -uiMoreGoods                                 S17：多登记同前缀的面、几样牛奶、一个零价购物袋（见 `installSellExtras`）
 ///   -uiFixture scanner | scanner-login           扫码测试页（27a / 27b 的样子，S14）
@@ -269,6 +271,7 @@ extension UIFixture {
     enum DemoSeedIds {
         static let water = UUID(uuidString: "5EED0000-0000-4000-8000-000000000206")!
         static let cola = UUID(uuidString: "5EED0000-0000-4000-8000-000000000204")!
+        static let beer = UUID(uuidString: "5EED0000-0000-4000-8000-000000000202")!
     }
 
     /// S22c：夹具里开商品图（只在 Debug）。
@@ -419,6 +422,17 @@ extension UIFixture {
                 base.privates = [try ProductPrivate(productId: p.id, stockQty: 7, stockVer: 3)]
             }
             try db.applyBaseline(base)
+        }
+        if args.contains("-uiRepriceGoods"), (try db.currentSession())?.holdsPrivateData ?? false {
+            // H11：青岛啤酒昨天进了 2 箱、每箱 ¥100.80（= 每罐 ¥4.20，和演示数据的平均进价对得上），22「进价记错了？点这里改」用
+            let dad = UUID(uuidString: "5EED0000-0000-4000-8000-00000000F0DA")!
+            try db.setDeviceLabels([dad: "爸爸的手机"])
+            try db.applyPulledLedger(batches: [], entries: [
+                PulledEntry(id: UUID(uuidString: "5EED0000-0000-4000-8000-0000000003C1")!, seq: 900, opId: UUID(), productId: DemoSeedIds.beer,
+                            name: "青岛啤酒 500ml", unitName: "箱",
+                            amounts: EntryAmounts(type: .stockIn, qtyDelta: 48, amountFen: 20160, listAmountFen: 20160, cogsFen: 0,
+                                                  valueDeltaFen: 20160, unitCostFen: 10080, packQty: 24, packCount: 2),
+                            deviceId: dad, occurredAt: designNow.addingTimeInterval(-86_400 - 9 * 3600))])
         }
         if args.contains("-uiReportGoods") {
             // S24：稿子 09「快没货了」的两样（单位「罐」「根」从本机商品表查）

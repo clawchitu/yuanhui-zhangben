@@ -455,6 +455,20 @@ final class AppModel {
             return ReviewBackend.fixture(outcome: o, db: db)
         }
         #endif
+        return makeOnlineBackend()
+    }
+
+    /// 改进价（`reprice`，§14 H11）的通道：和补全同一条（先排空、再单独交）。Debug 的 `-uiRepriceOutcome applied|stale|notLatest` 换成假通道
+    func makeRepriceBackend() -> ReviewBackend? {
+        #if DEBUG
+        if let o = UIFixture.value(for: "-uiRepriceOutcome", in: ProcessInfo.processInfo.arguments) {
+            return ReviewBackend.repriceFixture(outcome: o, db: db)
+        }
+        #endif
+        return makeOnlineBackend()
+    }
+
+    private func makeOnlineBackend() -> ReviewBackend? {
         guard let sync else { return nil }
         let db = db, build = services?.build ?? 0, transport = sync.transportForDrain
         let engine = SyncEngine(db: db, appBuild: build, transport: transport)

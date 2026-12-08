@@ -304,6 +304,7 @@ struct EditProductView: View {
     enum Field: Hashable { case name, price }
     /// 点了「没填 · 点这里填进价」：进「补进价」（T40、H05）
     @State private var fillingCost = false
+    @State private var editingCost: RepriceTarget?
     /// 「加整箱码」整屏页（§14 H08）
     @State private var addingPack = false
     /// 点了商品图：换商品图（重新选候选、拍一张、从相册选；t-19）。点的那一刻把条码和换图会话存下来，
@@ -391,6 +392,9 @@ struct EditProductView: View {
         }
         .background(Tokens.Palette.paper.ignoresSafeArea())
         .navigationDestination(isPresented: $fillingCost) { CostFillLoader(detail: edit.detail) }
+        .navigationDestination(item: $editingCost) { CostEditLoader(product: edit.product, target: $0) }
+        .task { await edit.loadReprice(now: model.fixedNow ?? Date()) }
+        .onChange(of: editingCost) { _, t in if t == nil { Task { await edit.reloadDetail() } } }
         // 整屏（和商品页扫码一样用 fullScreenCover：半屏 sheet 底下的返回钮会被全页面遍历摸到）
         .fullScreenCover(isPresented: $addingPack) {
             AddPackView(product: edit.product, camera: model.sellFixture.camera,
@@ -508,11 +512,45 @@ struct EditProductView: View {
             } else {
                 ReadOnlyYuan(text: edit.averageCostText)
                     .accessibilityIdentifier("edit.averageCost")
+                if edit.showsReprice { repriceEntry }
             }
         }
         // 一律上下排（t-21）：原来按宽度挑横排 / 竖排，输入框的宽度跟着金额位数变，
         // 同一页上 ¥5.00 并排、¥11.00 换行，两个商品看着不一样
         VStack(alignment: .leading, spacing: 12) { price; cost }
+    }
+
+    /// 平均进价下面：「进价记错了？点这里改」+ 最近一次进货是哪天、几箱、每箱多少钱；改不了的写一句为什么（§14 H11）
+    @ViewBuilder private var repriceEntry: some View {
+        if let t = edit.reprice, t.blocked == nil {
+            Button { focus = nil; editingCost = t } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "pencil").font(.system(size: 22, weight: .bold)).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("进价记错了？点这里改").font(TypeScale.body.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(CostEditModel.entryLine(t, base: edit.unit)).font(TypeScale.secondary)
+                            .foregroundStyle(Tokens.Palette.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(Tokens.Palette.ink)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: Tokens.Size.minHitTarget, alignment: .leading)
+                .background(Tokens.Palette.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.card).strokeBorder(Tokens.Palette.ink, lineWidth: 2))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressDimStyle())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("edit.reprice")
+        } else {
+            Text(edit.reprice?.blocked.map(CostEditModel.blockedLine) ?? CostEditModel.blockedLine(.tooOld))
+                .font(TypeScale.secondary).foregroundStyle(Tokens.Palette.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("edit.repriceBlocked")
+        }
     }
 
     private func stepperRow(_ title: String, value: Binding<Int>, range: ClosedRange<Int>, id: String) -> some View {

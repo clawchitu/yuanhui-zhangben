@@ -103,7 +103,7 @@ extension LocalDB {
         // 被迟到补偿过：同一个 op、同一个商品有补偿行
         if blocked == nil, let opId: String = r["op_id"],
            try Bool.fetchOne(db, sql: """
-               SELECT EXISTS(SELECT 1 FROM entry WHERE op_id = ? AND product_id = ?
+               SELECT EXISTS(SELECT 1 FROM entry WHERE op_id = ? AND product_id = ? AND reverses_entry_id IS NULL
                  AND COALESCE(json_extract(flags, '$.late_before_count'), 0) = 1)
                """, arguments: [opId, pid.uuidString]) == true {
             blocked = .lateCompensated
