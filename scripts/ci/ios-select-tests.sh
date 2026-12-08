@@ -187,24 +187,26 @@ route_list_check() {
   [ -n "${root}" ] || root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   rf="${root}/ios/App/Features/Navigation/Route.swift"; tf="${root}/ios/UITests/EveryPageOpensUITests.swift"
   [ -f "${rf}" ] && [ -f "${tf}" ] || { echo "  [错] 路由清单核对：找不到 Route.swift 或 EveryPageOpensUITests.swift"; return 1; }
-  # enum Route 里的全部 case：整个枚举从头读到配对的右花括号，只认枚举这一层的 case（switch 里的 case 在更深一层）。
-  # 这一层的 case 只要有一行不是「case 名字[, 名字…]」（带关联值、原始值、块注释），就输出 UNPARSED，下面当错处理。
+  # enum Route 里的全部 case。不数花括号（字符串里的花括号会把深度数错）：枚举从「enum Route」那一行到第一个顶格的「}」为止，
+  # 这一段里凡是「case 名字」开头的行都是枚举成员（switch 里对 Route 取值的 case 都是「case .名字」，以点开头，不算）。
+  # 只会多读、不会少读：多读了（枚举里套了别的枚举）→ 两边对不上 → 报错。下面这些写法读不懂，输出 UNPARSED 当错处理：
+  # case 行不是「名字[, 名字…]」（关联值、原始值、case let … 之类）；case 不在行首（前面带修饰、和别的语句写在一行）；
+  # 块注释；多行字符串（里面可以有一行顶格的「}」）；没找到顶格的「}」。
   a=$(awk '
-    !on && /^enum Route[: ]/ { on = 1; depth = 0 }
+    !on && /^enum Route[: ]/ { on = 1; next }
+    on && /^}/ { closed = 1; exit }
     on {
       line = $0; sub(/\/\/.*/, "", line)
-      if (depth == 1 && line ~ /^[[:space:]]*case[[:space:]]/) {
+      if (line ~ /\/\*|\*\/|"""/) { print "UNPARSED"; exit }
+      if (line ~ /^[[:space:]]*case[[:space:]]+\./) next
+      if (line ~ /^[[:space:]]*case[[:space:]]/) {
         t = line; sub(/^[[:space:]]*case[[:space:]]+/, "", t); gsub(/[[:space:]]/, "", t)
         if (t !~ /^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$/) { print "UNPARSED"; exit }
         n = split(t, x, ","); for (i = 1; i <= n; i++) print x[i]
-      } else if (depth == 1 && line ~ /(^|[^A-Za-z0-9_])case[[:space:]]/) { print "UNPARSED"; exit }   # 前面带修饰的 case（@available(…) case x）
-      if (line ~ /\/\*|\*\//) { print "UNPARSED"; exit }
-      o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line); depth += o - c
-      if (seen && depth <= 0) { closed = 1; exit }
-      if (o > 0) seen = 1
+      } else if (line ~ /[^A-Za-z0-9_]case[[:space:]]+[A-Za-z_]/) { print "UNPARSED"; exit }
     }
-    END { if (on && !closed) print "UNPARSED" }' "${rf}" | sort)
-  if grep -qx UNPARSED <<<"${a}"; then echo "  [错] 路由清单核对：Route 枚举里有读不懂的写法（case 带关联值 / 原始值、块注释，或花括号没配上），没法对照"; return 1; fi
+    END { if (!on || !closed) print "UNPARSED" }' "${rf}" | sort)
+  if grep -qx UNPARSED <<<"${a}"; then echo "  [错] 路由清单核对：Route 枚举里有读不懂的写法（case 带关联值 / 原始值 / 修饰、和别的语句写在一行、块注释、多行字符串，或没找到枚举结尾），没法对照"; return 1; fi
   # static let routes: [String] = [ … ] 里的字符串
   b=$(awk '/static let routes: \[String\] = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on{sub(/\/\/.*/, ""); print}' "${tf}" | grep -oE '"[A-Za-z0-9]+"' | tr -d '"' | sort)
   [ -n "${a}" ] || { echo "  [错] 路由清单核对：Route.swift 里没读出路由"; return 1; }
@@ -322,25 +324,34 @@ self_test() {
   # 反例：真文件抄到临时目录里改坏，核对必须报错（加了路由没进清单、清单多一条、清单读不出、测试不再照清单打开）
   local rr top; rr=$(mktemp -d -t ios-select-routes); top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   rl_bad() {
-    local desc="$1" file="$2" from="$3" to="$4"
+    local desc="$1" file="$2" from="$3" to="$4" want="$5" msg
     mkdir -p "${rr}/ios/App/Features/Navigation" "${rr}/ios/UITests"
     cp "${top}/ios/App/Features/Navigation/Route.swift" "${rr}/ios/App/Features/Navigation/Route.swift"
     cp "${top}/ios/UITests/EveryPageOpensUITests.swift" "${rr}/ios/UITests/EveryPageOpensUITests.swift"
     FROM="${from}" TO="${to}" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/ or die "反例没改到\n"' "${rr}/${file}" 2>/dev/null \
       || { echo "  [错] ${desc}：反例没造出来（文件里找不到要改的那一段）"; fail=1; return; }
-    if route_list_check "${rr}" >/dev/null 2>&1; then echo "  [错] ${desc}：核对没报错"; fail=1; else echo "  [对] ${desc} → 核对报错"; fi
+    # 不但要报错，还要是为这个原因报的错（want 是报错里该有的字样）：反例造歪了、碰巧因为别的原因红，不算数
+    if msg=$(route_list_check "${rr}" 2>&1); then echo "  [错] ${desc}：核对没报错"; fail=1
+    elif grep -qF -- "${want}" <<<"${msg}"; then echo "  [对] ${desc} → 核对报错"
+    else echo "  [错] ${desc}：报了错，但不是为这个原因（要有「${want}」）：${msg}"; fail=1; fi
   }
   if [ -f "${top}/ios/UITests/EveryPageOpensUITests.swift" ]; then
-    rl_bad "Route 加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    case pending " "    case brandNew\n    case pending "
-    rl_bad "Route 在计算属性后面加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    func isAllowed(" "    case brandNew\n\n    func isAllowed("
-    rl_bad "Route 的 case 带原始值（读不懂）→ 当错，不当一致" ios/App/Features/Navigation/Route.swift "    case pending " '    case pending = "p" '
-    rl_bad "Route 的 case 前面带修饰（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " "    @available(iOS 18, *) case brandNew\n    case pending "
-    rl_bad "Route 里有块注释（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " "    /* case old */\n    case pending "
-    rl_bad "清单里少一条路由" ios/UITests/EveryPageOpensUITests.swift '"logout", ' ''
-    rl_bad "清单里多一条 Route 没有的" ios/UITests/EveryPageOpensUITests.swift '"logout", ' '"logout", "nowhere", '
-    rl_bad "清单挪了地方读不出来" ios/UITests/EveryPageOpensUITests.swift 'static let routes: [String] = [' 'static let routes = ['
-    rl_bad "测试不再照清单逐个打开" ios/UITests/EveryPageOpensUITests.swift 'for route in Self.routes {' 'for route in ["sell"] {'
-    rl_bad "测试看的不是 page.<路由>" ios/UITests/EveryPageOpensUITests.swift 'identifier: "page.\(route)"' 'identifier: "page.home"'
+    rl_bad "Route 加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    case pending " $'    case brandNew\n    case pending ' "brandNew"
+    rl_bad "Route 在计算属性后面加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    func isAllowed(" $'    case brandNew\n\n    func isAllowed(' "brandNew"
+    rl_bad "Route 里字符串带右花括号、后面加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    var pageId: String {" $'    var example: String { "}" }\n    case brandNew\n\n    var pageId: String {' "brandNew"
+    rl_bad "Route 里字符串带左花括号、后面加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    var pageId: String {" $'    var example: String { "{{" }\n    case brandNew\n\n    var pageId: String {' "brandNew"
+    rl_bad "Route 的最后（所有 switch 之后）加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift $'\n}\n\n/// 根据路由出页面' $'\n    case brandNew\n}\n\n/// 根据路由出页面' "brandNew"
+    rl_bad "新路由和别的语句写在一行（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " $'    static let n = 1; case brandNew\n    case pending ' "读不懂的写法"
+    rl_bad "Route 里有多行字符串（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    var pageId: String {" $'    static let doc = """\n}\n"""\n    var pageId: String {' "读不懂的写法"
+    rl_bad "Route 里套了别的枚举（多读了）→ 对不上，当错" ios/App/Features/Navigation/Route.swift "    var pageId: String {" $'    enum Kind { \n        case big\n    }\n    var pageId: String {' "big"
+    rl_bad "Route 的 case 带原始值（读不懂）→ 当错，不当一致" ios/App/Features/Navigation/Route.swift "    case pending " '    case pending = "p" ' "读不懂的写法"
+    rl_bad "Route 的 case 前面带修饰（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " $'    @available(iOS 18, *) case brandNew\n    case pending ' "读不懂的写法"
+    rl_bad "Route 里有块注释（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " $'    /* case old */\n    case pending ' "读不懂的写法"
+    rl_bad "清单里少一条路由" ios/UITests/EveryPageOpensUITests.swift '"logout", ' '' "logout"
+    rl_bad "清单里多一条 Route 没有的" ios/UITests/EveryPageOpensUITests.swift '"logout", ' '"logout", "nowhere", ' "nowhere"
+    rl_bad "清单挪了地方读不出来" ios/UITests/EveryPageOpensUITests.swift 'static let routes: [String] = [' 'static let routes = [' "没读出清单"
+    rl_bad "测试不再照清单逐个打开" ios/UITests/EveryPageOpensUITests.swift 'for route in Self.routes {' 'for route in ["sell"] {' "没有照清单逐个"
+    rl_bad "测试看的不是 page.<路由>" ios/UITests/EveryPageOpensUITests.swift 'identifier: "page.\(route)"' 'identifier: "page.home"' "没有照清单逐个"
   else
     echo "  [错] 找不到 ios/UITests/EveryPageOpensUITests.swift，反例没法做"; fail=1
   fi
