@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# iOS CI 偶发台账：xcodebuild test 开了「失败的用例当场重跑一次」（-retry-tests-on-failure -test-iterations 2）之后，
+# 每一条「先红后绿」的用例都要留下记录，不许白重试（docs/ci-slim-plan.md 3.3，REVIEW.md 第 12 节）。
+# 只读日志、只加输出和台账评论，不决定跑什么，也不决定红绿。
+#
+# 用法（在仓库根下）：
+#   scripts/ci/ios-flaky.sh --list <xcodebuild.log>
+#       这一轮先红后绿的用例，一行一个「类.方法」（同一条用例先 failed、最后一次是 passed）。
+#   scripts/ci/ios-flaky.sh --record --log <xcodebuild.log> --issue <台账 issue 号> --run-url <这一轮的链接> [--where <说明>] [--now <秒>]
+#       对每条先红后绿的用例：往台账 issue 追加一条评论（用例名、运行链接、时间），并数它 7 天内上了几次台账。
+#       标准输出是一段 Markdown（写进运行摘要）。7 天内第 2 次起：摘要里写明必须登记，并打印一行 ::warning::。
+#       同一轮（同一个链接）同一条用例已经记过就不重复记。连不上 GitHub、评论发不出去：摘要里照实写「没记上」，退出码仍是 0。
+#   scripts/ci/ios-flaky.sh --self-test
+# 台账评论里用一行看不见的标记 <!-- flaky:类.方法 --> 来认用例，数次数只认这个标记。
+# 兼容 macOS 自带的 bash 3.2。变量后面紧跟中文时一律写成 ${变量}（bash 3.2 在 UTF-8 locale 下的毛病）。
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+SELF="$PWD/scripts/ci/$(basename "$0")"
+WINDOW_DAYS=7
+LIMIT=2          # 7 天内上台账这么多次就必须登记
+QUARANTINE=docs/flaky-quarantine.md
+
+# 日志 → 先红后绿的用例。行的样子：Test Case '-[目标.类 方法]' failed (1.234 seconds).
+flaky_list() {
+  [ -f "$1" ] || return 0
+  awk '
+    /Test Case .-\[[A-Za-z0-9_]+\.[A-Za-z0-9_]+ [A-Za-z0-9_]+\]. (passed|failed) \([0-9.]+ seconds\)/ {
+      s = $0
+      sub(/^.*Test Case .-\[/, "", s)
+      id = s; sub(/\].*$/, "", id)
+      rest = s; sub(/^[^\]]*\]. /, "", rest)
+      split(id, a, /[. ]/); split(rest, b, /[ (]+/)
+      k = a[2] "." a[3]
+      if (!(k in last)) order[++n] = k
+      last[k] = b[1]
+      if (b[1] == "failed") red[k]++
+    }
+    END { for (i = 1; i <= n; i++) { k = order[i]; if (red[k] > 0 && last[k] == "passed") print k } }' "$1"
+}
+
+# 秒 → 2026-12-08T01:02:03Z（macOS 的 date 用 -r，GNU 的用 -d @）
+iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+record() {
+  local log="$1" issue="$2" url="$3" where="$4" now="$5" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}"
+  local list t since comments prior dup n body bad=0
+  list=$(flaky_list "$log")
+  if [ -z "$list" ]; then
+    echo "这一轮没有靠重跑才通过的用例。"
+    return 0
+  fi
+  echo "### 先红后绿的用例（第一次红，当场重跑一次后通过）"
+  echo
+  echo "每一次都记进偶发台账 #${issue}。同一条用例 ${WINDOW_DAYS} 天内上台账 ${LIMIT} 次：必须在 \`${QUARANTINE}\` 登记，3 个工作日内修好或删掉。"
+  echo
+  [[ "$issue" =~ ^[0-9]+$ ]] || { echo "> ⚠️ 没有配置台账 issue 号，下面这些**没记上台账**："; echo; printf '%s\n' "$list" | sed 's/^/- `/; s/$/`/'; return 0; }
+  since=$(iso $((now - WINDOW_DAYS * 86400))) || since=""
+  # 窗口里所有台账评论：一行「时间<TAB>正文压成一行」。取不到就不知道次数，也没法防重复，但评论照发
+  if [ -n "$since" ] && comments=$(gh api --paginate "repos/$repo/issues/$issue/comments?since=$since&per_page=100" \
+       --jq '.[] | [.created_at, (.body | gsub("[\\n\\r\\t]"; " "))] | @tsv' 2>/dev/null); then :; else comments=ERR; fi
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    if [ "$comments" = ERR ]; then
+      prior="?"; dup=0
+    else
+      # since 按「最后修改时间」筛，这里再按「创建时间」卡一遍窗口
+      prior=$(printf '%s\n' "$comments" | awk -F'\t' -v m="<!-- flaky:$t -->" -v s="$since" 'index($2, m) && $1 >= s { c++ } END { print c + 0 }')
+      dup=$(printf '%s\n' "$comments" | awk -F'\t' -v m="<!-- flaky:$t -->" -v u="$url" 'index($2, m) && index($2, "(" u ")") { c++ } END { print c + 0 }')
+    fi
+    if [ "$dup" != 0 ]; then
+      n=$prior
+      echo "- \`${t}\`：这一轮已经记过台账（${WINDOW_DAYS} 天内第 ${n} 次）"
+    else
+      body=$(printf '<!-- flaky:%s -->\n先红后绿：`%s`\n\n- 运行：[%s](%s)\n- 触发：%s\n- 时间：%s\n' "$t" "$t" "${url##*/actions/}" "$url" "${where:-（没写）}" "$(iso "$now")")
+      if gh api -X POST "repos/$repo/issues/$issue/comments" -f body="$body" >/dev/null 2>&1; then
+        if [ "$prior" = "?" ]; then n="?"; echo "- \`${t}\`：已记台账（读不到台账里以前的记录，不知道是 ${WINDOW_DAYS} 天内第几次，**请人工看一眼 #${issue}**）"
+        else n=$((prior + 1)); echo "- \`${t}\`：已记台账，${WINDOW_DAYS} 天内第 ${n} 次"; fi
+      else
+        n="?"; bad=1
+        echo "- \`${t}\`：**没记上台账**（评论发不出去），请人工补记到 #${issue}"
+      fi
+    fi
+    if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge $LIMIT ]; then
+      echo "  - ⚠️ **${WINDOW_DAYS} 天内已经 ${n} 次：必须在 \`${QUARANTINE}\` 登记，3 个工作日内修好或删掉。**"
+      echo "::warning title=偶发用例要登记::${t} ${WINDOW_DAYS} 天内靠重跑通过 ${n} 次，必须在 ${QUARANTINE} 登记，3 个工作日内修好或删掉" >&2
+    fi
+  done <<<"$list"
+  [ $bad -eq 0 ] || echo "::warning title=偶发台账没记上::有先红后绿的用例没能记进台账 #${issue}，请人工补记" >&2
+  return 0
+}
+
+self_test() {
+  local fail=0
+  if [ -z "${IOS_FLAKY_SELF_TEST_INNER:-}" ]; then
+    local loc
+    for loc in C en_US.UTF-8; do
+      echo "偶发台账脚本自检（LC_ALL=${loc}）："
+      IOS_FLAKY_SELF_TEST_INNER=1 LC_ALL=$loc "$BASH" "$SELF" --self-test || fail=1
+    done
+    [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
+    return 0
+  fi
+  ok() { echo "  [对] $1"; }
+  no() { echo "  [错] $1"; fail=1; }
+  local d; d=$(mktemp -d -t ios-flaky)
+  # ---- 从日志里认先红后绿 ----
+  cat > "$d/log" <<'LOG'
+Test Case '-[YuanhuiZhangbenUITests.S15UITests testA]' started (Iteration 1 of 2).
+Test Case '-[YuanhuiZhangbenUITests.S15UITests testA]' passed (1.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S23bUITests testWrongOldPasswordAndRateLimit]' failed (30.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S23bUITests testWrongOldPasswordAndRateLimit]' started (Iteration 2 of 2).
+Test Case '-[YuanhuiZhangbenUITests.S23bUITests testWrongOldPasswordAndRateLimit]' passed (28.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testReallyBroken]' failed (5.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testReallyBroken]' failed (5.000 seconds).
+Test Case '-[YuanhuiZhangbenTests.MoneyTests testRound]' failed (0.010 seconds).
+Test Case '-[YuanhuiZhangbenTests.MoneyTests testRound]' passed (0.010 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S20UITests testSkipped]' skipped (0.000 seconds).
+    t =    12.3s Test Case '-[YuanhuiZhangbenUITests.S15UITests testNoise]' 不是结果行
+LOG
+  local got; got=$(flaky_list "$d/log" | tr '\n' ' ')
+  [ "$got" = "S23bUITests.testWrongOldPasswordAndRateLimit MoneyTests.testRound " ] && ok "先红后绿的认出来；一直过的、两次都红的、跳过的不算" || no "认先红后绿得到「${got}」"
+  printf "Test Case '-[T.C testX]' passed (1.0 seconds).\nTest Case '-[T.C testX]' failed (1.0 seconds).\n" > "$d/log2"
+  [ -z "$(flaky_list "$d/log2")" ] && ok "先绿后红（最后一次是红）不算偶发通过" || no "先绿后红被当成了先红后绿"
+  [ -z "$(flaky_list "$d/none")" ] && ok "日志不存在 → 空" || no "日志不存在时有输出"
+
+  # ---- 记台账：假 gh ----
+  mkdir -p "$d/bin"
+  cat > "$d/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+# 假 gh：只认 api。GET 评论列表回 FAKE_COMMENTS（已经是 --jq 之后的样子：时间<TAB>正文）；POST 记到 FAKE_POSTS
+[ "$1" = api ] || exit 2
+shift; method=GET; path=""; body=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) method="$2"; shift 2 ;;
+    -f) body="${2#body=}"; shift 2 ;;
+    --jq) shift 2 ;;
+    --paginate) shift ;;
+    *) path="$1"; shift ;;
+  esac
+done
+echo "$method $path" >> "$FAKE_LOG"
+if [ "$method" = POST ]; then
+  [ "${FAKE_FAIL:-}" = post ] && { echo "HTTP 403" >&2; exit 1; }
+  printf '%s\n=====\n' "$body" >> "$FAKE_POSTS"; exit 0
+fi
+[ "${FAKE_FAIL:-}" = list ] && { echo "HTTP 500" >&2; exit 1; }
+printf '%s' "${FAKE_COMMENTS:-}"
+FAKE
+  chmod +x "$d/bin/gh"
+  export FAKE_LOG="$d/gh.log" FAKE_POSTS="$d/posts"
+  local now=1796700000 url=https://github.com/o/r/actions/runs/9/attempts/1 out
+  rec() { : > "$FAKE_LOG"; : > "$FAKE_POSTS"; PATH="$d/bin:$PATH" GITHUB_REPOSITORY=o/r record "${1:-$d/log}" "${2-7}" "$url" "pull_request feat/x" "$now" 2>"$d/err"; }
+  has() { grep -qF -- "$2" <<<"$out" && ok "$1" || no "$1：输出里没有「$2」"; }
+  export FAKE_COMMENTS=""
+  out=$(rec)
+  has "台账是空的：记一条，写明第 1 次" '`S23bUITests.testWrongOldPasswordAndRateLimit`：已记台账，7 天内第 1 次'
+  [ "$(grep -c '^POST repos/o/r/issues/7/comments$' "$FAKE_LOG")" = 2 ] && ok "两条先红后绿各发一条评论" || no "发评论的次数不对：$(tr '\n' ';' < "$FAKE_LOG")"
+  grep -qxF "GET repos/o/r/issues/7/comments?since=$(iso $((now - 7 * 86400)))&per_page=100" "$FAKE_LOG" && ok "只查 7 天窗口里的台账评论" || no "查评论的路径不对：$(head -1 "$FAKE_LOG")"
+  grep -qxF '<!-- flaky:S23bUITests.testWrongOldPasswordAndRateLimit -->' "$FAKE_POSTS" && grep -qF "]($url)" "$FAKE_POSTS" && grep -qF "触发：pull_request feat/x" "$FAKE_POSTS" \
+    && ok "评论里有标记、运行链接、触发来源" || no "评论内容不对"
+  grep -q "testReallyBroken\|testA\b" "$FAKE_POSTS" && no "两次都红的或一直过的用例被记进了台账" || ok "两次都红的、一直过的不进台账"
+  grep -q "^::warning" "$d/err" && no "第 1 次就打了警告" || ok "第 1 次不警告"
+  FAKE_COMMENTS="$(iso $((now - 3 * 86400)))"$'\t''<!-- flaky:S23bUITests.testWrongOldPasswordAndRateLimit --> 先红后绿 (https://github.com/o/r/actions/runs/5/attempts/1)'$'\n'
+  out=$(rec)
+  has "3 天前记过一次：这次是第 2 次" '`S23bUITests.testWrongOldPasswordAndRateLimit`：已记台账，7 天内第 2 次'
+  has "第 2 次：摘要里写明必须登记" "7 天内已经 2 次：必须在 \`docs/flaky-quarantine.md\` 登记，3 个工作日内修好或删掉。"
+  grep -q "^::warning title=偶发用例要登记::S23bUITests.testWrongOldPasswordAndRateLimit " "$d/err" && ok "第 2 次：打印 ::warning::" || no "第 2 次没有 ::warning::"
+  has "别的用例各数各的" '`MoneyTests.testRound`：已记台账，7 天内第 1 次'
+  FAKE_COMMENTS="$(iso $((now - 8 * 86400)))"$'\t''<!-- flaky:S23bUITests.testWrongOldPasswordAndRateLimit --> x'$'\n'
+  out=$(rec)
+  has "8 天前的记录不算（哪怕接口把它返回了）" '`S23bUITests.testWrongOldPasswordAndRateLimit`：已记台账，7 天内第 1 次'
+  FAKE_COMMENTS="$(iso $((now - 60)))"$'\t'"<!-- flaky:S23bUITests.testWrongOldPasswordAndRateLimit --> 运行：[runs/9/attempts/1]($url)"$'\n'
+  out=$(rec)
+  has "同一轮已经记过：不重复记" '`S23bUITests.testWrongOldPasswordAndRateLimit`：这一轮已经记过台账（7 天内第 1 次）'
+  [ "$(grep -c '^POST ' "$FAKE_LOG")" = 1 ] && ok "同一轮已经记过的那条不再发评论" || no "重复发了评论"
+  FAKE_COMMENTS="$(iso $((now - 60)))"$'\t''<!-- flaky:S23bUITests.testWrongOldPasswordAndRateLimitX --> x'$'\n'
+  out=$(rec)
+  has "名字只是前缀相同的别的用例不算" '`S23bUITests.testWrongOldPasswordAndRateLimit`：已记台账，7 天内第 1 次'
+  FAKE_COMMENTS=""
+  out=$(FAKE_FAIL=post rec); local rc=$?
+  has "评论发不出去：摘要里照实写没记上" '**没记上台账**（评论发不出去）'
+  [ $rc -eq 0 ] && grep -q "^::warning title=偶发台账没记上::" "$d/err" && ok "评论发不出去：退出码 0，打印 ::warning::" || no "评论发不出去时退出码或警告不对"
+  out=$(FAKE_FAIL=list rec)
+  has "读不到以前的记录：评论照发，写明要人工看" '读不到台账里以前的记录'
+  [ "$(grep -c '^POST ' "$FAKE_LOG")" = 2 ] && ok "读不到以前的记录时评论照发" || no "读不到以前的记录时没发评论"
+  out=$(rec "$d/log" "")
+  has "没配台账 issue 号：摘要里写明没记上，用例照列" '没有配置台账 issue 号'
+  has "没配台账 issue 号：用例照列" '- `MoneyTests.testRound`'
+  [ ! -s "$FAKE_LOG" ] && ok "没配台账 issue 号时不调 gh" || no "没配 issue 号还调了 gh"
+  printf "Test Case '-[T.C testX]' passed (1.0 seconds).\n" > "$d/log3"
+  out=$(rec "$d/log3")
+  has "没有先红后绿：一句话" "这一轮没有靠重跑才通过的用例。"
+  [ ! -s "$FAKE_LOG" ] && ok "没有先红后绿时不调 gh" || no "没有先红后绿还调了 gh"
+  rm -rf "$d"
+
+  # ---- 工作流里的接法 ----
+  local w=.github/workflows/ios.yml s
+  step() { awk -v n="$1" '$0 ~ "^      - name: " n { on = 1; print; next } on && /^      - name: / { exit } on' "$w"; }
+  s=$(step "xcodebuild test")
+  grep -qxF '            -retry-tests-on-failure -test-iterations 2 \' <<<"$s" && ok "xcodebuild test 开了「失败的用例重跑一次」，次数是 2（只重跑一次）" || no "xcodebuild test 的重跑参数不是「-retry-tests-on-failure -test-iterations 2」"
+  [ "$(grep -v '^[[:space:]]*#' "$w" | grep -c -- '-test-iterations\|-retry-tests\|-run-tests-until-failure\|-test-repetition')" = 1 ] && ok "工作流里只有这一处重跑参数" || no "工作流里别处还有重跑参数"
+  grep -qxF '          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"' <<<"$s" && ok "判红绿的那一行还在（两次都红仍然是红）" || no "xcodebuild test 判红绿的那一行变了"
+  s=$(step "偶发台账")
+  [ -n "$s" ] && grep -qxF '        if: always()' <<<"$s" && grep -qxF '        continue-on-error: true' <<<"$s" && grep -qE '^        timeout-minutes: [0-9]+$' <<<"$s" \
+    && ok "「偶发台账」一步：总是跑、出错不影响红绿、有超时" || no "「偶发台账」一步缺 always() / continue-on-error / 超时"
+  grep -qF 'scripts/ci/ios-flaky.sh --record --log "$RUNNER_TEMP/xcodebuild.log" --issue "$FLAKY_ISSUE"' <<<"$s" && ok "「偶发台账」一步用这一轮的测试日志记台账" || no "「偶发台账」一步调脚本的写法变了"
+  grep -qE '^          FLAKY_ISSUE: [0-9]+' <<<"$s" && ok "工作流里配了台账 issue 号" || no "工作流里没有配台账 issue 号"
+  grep -qE '^  issues: write' "$w" && ok "工作流有写 issue 评论的权限" || no "工作流没有 issues: write"
+  [ -f "$QUARANTINE" ] && ok "登记用的文件 ${QUARANTINE} 在" || no "没有 ${QUARANTINE}"
+  [ $fail -eq 0 ] || exit 1
+}
+
+usage() { sed -n '2,14p' "$SELF" >&2; exit 2; }
+case "${1:-}" in
+  --list) flaky_list "${2:?}" ;;
+  --record)
+    shift; log="" issue="" url="" where="" now=$(date +%s)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --log) log="${2:-}"; shift 2 ;;
+        --issue) issue="${2:-}"; shift 2 ;;
+        --run-url) url="${2:-}"; shift 2 ;;
+        --where) where="${2:-}"; shift 2 ;;
+        --now) now="${2:-}"; shift 2 ;;
+        *) usage ;;
+      esac
+    done
+    [ -n "$log" ] && [ -n "$url" ] || usage
+    record "$log" "$issue" "$url" "$where" "$now" ;;
+  --self-test) self_test ;;
+  *) usage ;;
+esac

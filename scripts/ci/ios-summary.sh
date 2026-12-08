@@ -9,7 +9,7 @@
 # --phases：每行「阶段名<TAB>开始时间（date +%s）」，按时间先后；一个阶段的时长 = 下一行的时间 − 这一行的时间，
 #           最后一个阶段算到 --now（不给就是现在）。
 # 输出：
-#   各阶段耗时；xcodebuild test 里单元测试、界面测试各多少条、多少分钟；最慢 10 条用例；红的用例；
+#   各阶段耗时；xcodebuild test 里单元测试、界面测试各多少条、多少分钟；最慢 10 条用例；红的用例；先红后绿的用例；
 #   整轮时长超过预算线（上限的 75%）时多一段警告，并打印一行 ::warning::（Actions 会显示成黄色提示）。
 #   上限直接读 .github/workflows/ios.yml 里的 timeout-minutes，不另抄一份。
 # 兼容 macOS 自带的 bash 3.2 和 awk。
@@ -128,6 +128,16 @@ summary() {
       echo "$reds"
       echo
     fi
+    # 先红后绿：失败后当场重跑通过的（-retry-tests-on-failure）。这一轮算过，但每一条都要进偶发台账（后面「偶发台账」一步）
+    local flaky
+    flaky=$(awk -F'\t' '{ id = $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; if ($4 == "failed") red[id]++ }
+      END { for (j = 1; j <= m; j++) if (red[ids[j]] > 0 && last[ids[j]] == "passed") printf "- `%s`（先红 %d 次）\n", ids[j], red[ids[j]] }' "$tsv")
+    if [ -n "$flaky" ]; then
+      echo "先红后绿的用例（第一次红，当场重跑后通过；算过，但要记偶发台账）："
+      echo
+      echo "$flaky"
+      echo
+    fi
     echo "只统计 XCTest 格式的用例（日志里的 Test Case 行）；Release / Beta 检查里跑的用例不在这份日志里，算在各自的阶段时长里。"
     echo
   else
@@ -203,6 +213,7 @@ EOF
   has "红的用例列出来" "- \`S15UITests.testBad\`（60 秒）"
   hasnt "跳过的不进最慢榜" "S27LiveUITests.testLive"
   has "没超预算时写余量" "整轮 21 分钟（从「选测」一步算起，不含它之前拉代码的几秒）；预算线 75 分钟（上限 100 分钟的 75%），离上限还有 79 分钟。"
+  hasnt "没有先红后绿时不出这一段" "先红后绿的用例"
   [ -s "$d/err" ] && { echo "  [错] 没超预算却打印了警告"; fail=1; } || echo "  [对] 没超预算不打印警告"
   # 上限 40 分钟 → 预算线 30 分钟；把现在拨到 31 分钟后
   out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" 全量 2860 2>"$d/err")
@@ -218,7 +229,9 @@ EOF
   out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/r.log" "" "" 0 2>/dev/null)
   has "重跑的用例只算一条，红看最后一次，时间都算" "| 界面测试 | 2 | 1.5 | 0 | 1 |"
   has "两次都红的列为红" "- \`S16UITests.testBroken\`（30 秒）"
-  hasnt "先红后绿的不列为红" "- \`S16UITests.testFlaky\`"
+  hasnt "先红后绿的不列为红" "- \`S16UITests.testFlaky\`（20 秒）"
+  has "先红后绿的单独列一段" "- \`S16UITests.testFlaky\`（先红 1 次）"
+  hasnt "两次都红的不算先红后绿" "- \`S16UITests.testBroken\`（先红"
   # 用例很多时（排序的输出超过管道缓冲）后面的段落不能丢
   for ((i = 0; i < 3000; i++)); do
     echo "Test Case '-[YuanhuiZhangbenUITests.S99UITests testSomethingWithARealisticLongName$i]' passed (1.000 seconds)."

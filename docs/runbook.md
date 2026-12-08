@@ -340,6 +340,14 @@ unset A S K
   - 摘要里会写明用了哪一轮当基线、相对它改了哪些文件。增量选出来的那一轮是选测，**不记账**；所以基线一直是最近那次真正的全量，后面的修改是累加着比的。
   - 关掉：`ios.yml`「选测」一步的 `IOS_INCREMENTAL` 改成 `off`（和以前完全一样）。**头两周每晚的全量如果红了，先查是不是增量基线漏选的；漏一次就关掉开关复盘。**
   - 本机看某个分支有没有基线：`scripts/ci/ios-fingerprint.sh --baseline --branch <分支> --out <临时目录>`；相对它改了什么：`scripts/ci/ios-fingerprint.sh --changed-since <临时目录>/manifest.txt`。
+- **偶发失败（先红后绿）**：`xcodebuild test` 带 `-retry-tests-on-failure -test-iterations 2`，失败的用例当场重跑一次，第二次过了这条算过，两次都红才是红。重跑不是白重跑：
+  - 运行摘要里「先红后绿的用例」一段列出这一轮靠重跑才过的用例；最后的「偶发台账」一步把每一条追加成 issue #110 的一条评论（用例名、运行链接、触发来源、时间），并数它 7 天内上了几次台账。
+  - **同一条用例 7 天内 2 次**：摘要和黄色提示里会写「必须登记」。在 `docs/flaky-quarantine.md` 登记一行，3 个工作日内修好或删掉（规则在那个文件开头）。
+  - 每周一次清理（把关人）：对照 #110 和登记表，超期的点名。
+  - 台账一步出错（连不上 GitHub、没权限）不影响红绿，摘要里会写「没记上台账」，要人工补记：在 #110 发一条评论，第一行写 `<!-- flaky:类名.方法名 -->`。
+  - 次数不许调到 2 以上；不许对整轮运行反复点 Re-run 直到绿（main 红了的处理见下面「main 红了」）。
+  - 代价：真红的用例会跑两遍才报红（一条 9 分钟的遍历真红时多花 9 分钟）。
+  - 关掉：去掉 `ios.yml` 里 `-retry-tests-on-failure -test-iterations 2` 那一行（回到一次红就是红）。本机看一份日志里有哪些先红后绿：`scripts/ci/ios-flaky.sh --list <xcodebuild.log>`；自检：`scripts/ci/ios-flaky.sh --self-test`。
 - **选测规则**：`scripts/ci/ios-test-map.txt`（冒烟集、全量路径、路径 → UI 测试，文件开头写了格式和匹配规则）。选测脚本 `scripts/ci/ios-select-tests.sh`；改完映射跑 `scripts/ci/ios-select-tests.sh --self-test`，想看某个分支会选什么：`git diff --name-only origin/main...<分支> | scripts/ci/ios-select-tests.sh --files -`。映射里的测试名找不到（改名、删了）时脚本直接失败，不会静默少跑。CI 还会核对选中的每个 UI 测试在日志里确实「passed」。
 - **加新页面 / 新目录**：在映射里补一条 `ui` 规则，否则这个目录的改动一律按全量跑。新写的 UI 测试类改动时自动跑自己，不用登记。一个目录里的类型被别的目录用到（比如进货页用卖出目录的 `SellFixture`、`CameraStrip`），它的规则要包含用它的目录的测试；`--self-test` 的「跨目录引用核对」会按顶层类型名 grep 检查（App 的页面、扫码层、网络层，ShopCore 的各模块），缺了就报错。扫码层 `ios/App/Scanner/` 大家都用，一律全量。
 - **main 红了**：`merge-pr.sh` 查 ios 工作流在 main 上最近一轮跑完的全量（push / schedule / workflow_dispatch，不算被取消的），不是 success 就拒绝合并所有 PR（改名 / 移动的文件新旧路径都算进选测和 `ios_needed`）。先看那轮 run 哪条测试红：
