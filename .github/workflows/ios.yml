@@ -28,6 +28,7 @@ on:
 permissions:
   contents: read
   actions: read   # 查「全量通过的账」：按名字找运行产物、核实产出它的那轮运行（scripts/ci/ios-fingerprint.sh）
+  issues: write   # 偶发台账：先红后绿的用例往固定的一个 issue 追加评论（scripts/ci/ios-flaky.sh）
 concurrency:
   # PR 按分支各排各的，新推送取消旧的。
   # main 上的全量（push / 夜间）共用一组：同一时间只跑一轮；正在跑的那轮跑完，排队的只留最新一个（更早排队的被取消）。
@@ -75,6 +76,7 @@ jobs:
             scripts/ci/ios-select-tests.sh --self-test
             scripts/ci/ios-summary.sh --self-test
             scripts/ci/ios-fingerprint.sh --self-test
+            scripts/ci/ios-flaky.sh --self-test
             # 联调脚本的保护测试（替身 initdb / pg_ctl，不起真库、不碰模拟器）：不停、不删外部的 PGDATA 目录
             bash ios/scripts/test/redeem-live.test.sh
             bash ios/scripts/test/reprice-live.test.sh
@@ -132,6 +134,9 @@ jobs:
         # 不开并行测试（-parallel-testing-enabled）：PR #73 第一次试 2 路并行，两台克隆首次启动的系统进程把这台共用的 Mac
         # 压到 load 100+，UI 测试 35 分钟没跑完（克隆停在 Safari 返回后的白屏），改回单台串行
         # NSUnbufferedIO：xcodebuild 输出接管道时按块缓冲，日志里几十分钟看不到进度
+        # -retry-tests-on-failure -test-iterations 2：失败的用例当场重跑一次，第二次过了算过，两次都红才是红（docs/ci-slim-plan.md 3.3）。
+        # 不许白重试：每一条先红后绿都由后面「偶发台账」一步记下来。次数不许调到 2 以上。
+        # 12/8 实测（Xcode 27.1）：XCTest 和 Swift Testing 的用例都会重跑；测试进程崩溃的用例不重跑，那一轮直接是红。
         run: |
           set -o pipefail
           ../scripts/ci/ios-summary.sh --mark 'xcodebuild test' || true
@@ -146,6 +151,7 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$DERIVED" \
             -collect-test-diagnostics never \
+            -retry-tests-on-failure -test-iterations 2 \
             "${args[@]}" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: |Test [Cc]ase|Executed|\*\* TEST" || true
@@ -206,3 +212,16 @@ jobs:
           scripts/ci/ios-summary.sh --log "$RUNNER_TEMP/xcodebuild.log" --phases "${PHASES:-/dev/null}" \
             --mode "${{ steps.pick.outputs.mode }}" | tee -a "$GITHUB_STEP_SUMMARY"
           rm -f "${PHASES:-}"
+      - name: 偶发台账（先红后绿的用例记进 issue；只加输出和评论，出错也不影响红绿）
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAKY_ISSUE: 110
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          WHERE: ${{ github.event_name }} ${{ github.head_ref || github.ref_name }}
+        run: |
+          scripts/ci/ios-flaky.sh --record --log "$RUNNER_TEMP/xcodebuild.log" --issue "$FLAKY_ISSUE" \
+            --run-url "$RUN_URL" --where "$WHERE" | tee -a "$GITHUB_STEP_SUMMARY"
