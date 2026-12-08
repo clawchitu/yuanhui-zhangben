@@ -345,6 +345,8 @@ unset A S K
   - **同一条用例 7 天内 2 次**：摘要和黄色提示里会写「必须登记」。在 `docs/flaky-quarantine.md` 登记一行，3 个工作日内修好或删掉（规则在那个文件开头）。
   - 每周一次清理（把关人）：对照 #110 和登记表，超期的点名。#110 谁都能评论，数次数只认评论里的标记，清理时核对评论作者（应是 github-actions 或把关人），别人发的带标记的评论删掉。
   - 台账一步出错（连不上 GitHub、没权限）不影响红绿，摘要里会写「没记上台账」，要人工补记：在 #110 发一条评论，第一行写 `<!-- flaky:目标名.类名.方法名 -->`（和摘要里列的名字一样，比如 `YuanhuiZhangbenUITests.S16UITests.testUndoOneLine`）。gh 卡住时每次调用最多等 40 秒就放弃，同样写「没记上」；万一整步被 3 分钟超时砍掉，摘要里哪条用例后面没有记账结果，哪条就是没记上。
+  - 名字：XCTest 的用例记成 `目标.类.方法`；ShopCore 里 Swift Testing 写的用例（日志行里没有目标和 Suite 名）记成 `SwiftTesting.函数名()`，不同 Suite 里同名的函数会算成同一条，看到时对照日志确认；重跑过但名字认不出来的记成 `SwiftTesting.unrecognized`，要去那一轮的日志里找是哪条。
+  - 测试进程崩溃（`fatalError`、越界等）的用例 xcodebuild 不重跑，那一轮直接是红（12/8 实测）。
   - 次数不许调到 2 以上；不许对整轮运行反复点 Re-run 直到绿（main 红了的处理见下面「main 红了」）。
   - 代价：真红的用例会跑两遍才报红（一条 9 分钟的遍历真红时多花 9 分钟）。
   - 关掉：去掉 `ios.yml` 里 `-retry-tests-on-failure -test-iterations 2` 那一行（回到一次红就是红）。本机看一份日志里有哪些先红后绿：`scripts/ci/ios-flaky.sh --list <xcodebuild.log>`；自检：`scripts/ci/ios-flaky.sh --self-test`。

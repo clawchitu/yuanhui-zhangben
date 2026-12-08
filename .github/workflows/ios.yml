@@ -136,6 +136,7 @@ jobs:
         # NSUnbufferedIO：xcodebuild 输出接管道时按块缓冲，日志里几十分钟看不到进度
         # -retry-tests-on-failure -test-iterations 2：失败的用例当场重跑一次，第二次过了算过，两次都红才是红（docs/ci-slim-plan.md 3.3）。
         # 不许白重试：每一条先红后绿都由后面「偶发台账」一步记下来。次数不许调到 2 以上。
+        # 12/8 实测（Xcode 27.1）：XCTest 和 Swift Testing 的用例都会重跑；测试进程崩溃的用例不重跑，那一轮直接是红。
         run: |
           set -o pipefail
           ../scripts/ci/ios-summary.sh --mark 'xcodebuild test' || true

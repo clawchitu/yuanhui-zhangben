@@ -6,6 +6,8 @@
 # 用法（在仓库根下）：
 #   scripts/ci/ios-flaky.sh --list <xcodebuild.log>
 #       这一轮先红后绿的用例，一行一个「目标.类.方法」（同一条用例先 failed、最后一次是 passed）。
+#       Swift Testing 的用例（日志行里没有目标和 Suite）记成「SwiftTesting.函数名()」；重跑过但名字认不出来的记成「SwiftTesting.unrecognized」。
+#       测试进程崩溃的用例 xcodebuild 不重跑，那一轮直接是红（实测 run 48066260448），不会出现在这里。
 #   scripts/ci/ios-flaky.sh --record --log <xcodebuild.log> --issue <台账 issue 号> --run-url <这一轮的链接> [--where <说明>] [--now <秒>]
 #       对每条先红后绿的用例：往台账 issue 追加一条评论（用例名、运行链接、时间），并数它 7 天内上了几次台账。
 #       标准输出是一段 Markdown（写进运行摘要）。7 天内第 2 次起：摘要里写明必须登记，并打印一行 ::warning::。
@@ -41,6 +43,25 @@ flaky_list() {
       last[k] = b[1]
       if (b[1] == "failed") red[k]++
     }
+    # Swift Testing 的用例（ShopCoreTests 里有）在同一份日志里是另一种行，行里没有目标和 Suite 的名字（实测 Xcode 27.1，run 48066260448）：
+    #   ◇ Test probeFirstRedThenGreen() started.
+    #   ✘ Test probeFirstRedThenGreen() recorded an issue at X.swift:10:21: Issue recorded
+    #   ◇ Test probeFirstRedThenGreen() started (repetition 2).
+    #   ✔ Test probeFirstRedThenGreen() passed after 0.001 seconds.
+    # 第一次红没有单独的「failed」行，所以认「started (repetition N)」：重跑过、最后一次是 passed = 先红后绿。名字记成 SwiftTesting.函数名()。
+    / Test [A-Za-z_][A-Za-z0-9_]*\([A-Za-z0-9_:]*\) (started \(repetition [0-9]+\)\.|passed after |failed after )/ {
+      s = $0
+      sub(/^.* Test /, "", s)
+      nm = s; sub(/\).*$/, ")", nm)
+      k = "SwiftTesting." nm
+      if (!(k in last)) { order[++n] = k; last[k] = "" }
+      if (s ~ /\) started \(repetition /) red[k]++
+      else if (s ~ /\) passed after /) last[k] = "passed"
+      else last[k] = "failed"
+      next
+    }
+    # 重跑过、但名字认不出来的（比如用了显示名的 @Test("…")）：不许无声放过，记成一条固定的名字，让人去看日志
+    / started \(repetition [0-9]+\)\./ { if (!("SwiftTesting.unrecognized" in last)) order[++n] = "SwiftTesting.unrecognized"; last["SwiftTesting.unrecognized"] = "passed"; red["SwiftTesting.unrecognized"]++ }
     END { for (i = 1; i <= n; i++) { k = order[i]; if (red[k] > 0 && last[k] == "passed") print k } }' "$1"
 }
 
@@ -138,6 +159,44 @@ LOG
   [ -z "$(flaky_list "$d/log4")" ] && ok "两个测试目标里同名的类和方法是两条用例：一条红、一条绿，不算先红后绿" || no "不同目标的同名用例被并成了一条"
   printf "Test Case '-[First.Same testX]' failed (1.0 seconds).\nTest Case '-[Second.Same testX]' passed (1.0 seconds).\nTest Case '-[First.Same testX]' passed (1.0 seconds).\n" > "$d/log5"
   [ "$(flaky_list "$d/log5")" = "First.Same.testX" ] && ok "先红后绿的名字带测试目标" || no "带目标的名字不对：$(flaky_list "$d/log5")"
+
+  # Swift Testing 的行（照 run 48066260448 的真实日志抄的，第二行开头带一个零宽字符）
+  cat > "$d/st.log" <<'LOG'
+◇ Suite FlakyProbeSuite started.
+◇ Test probeFirstRedThenGreen() started.
+✘ Test probeFirstRedThenGreen() recorded an issue at FlakyProbeSwiftTestingTests.swift:10:21: Issue recorded
+↳ 探针：第一次故意失败，重跑应通过
+◇ Test probeFirstRedThenGreen() started (repetition 2).
+✔ Test probeFirstRedThenGreen() passed after 0.001 seconds.
+✔ Suite FlakyProbeSuite passed after 0.001 seconds.
+◇ Test listDecodes() started.
+​✔ Test listDecodes() passed after 0.005 seconds.
+◇ Test case passing 1 argument status → 301 to redirectIsNotFollowed(status:) started.
+◇ Test redirectIsNotFollowed(status:) started.
+✘ Test redirectIsNotFollowed(status:) recorded an issue with 1 argument status → 301 at X.swift:3:5: Expectation failed
+◇ Test redirectIsNotFollowed(status:) started (repetition 2).
+✔ Test redirectIsNotFollowed(status:) passed after 0.004 seconds.
+◇ Test alwaysRed() started.
+✘ Test alwaysRed() recorded an issue at X.swift:9:5: Expectation failed
+◇ Test alwaysRed() started (repetition 2).
+✘ Test alwaysRed() failed after 0.002 seconds with 1 issue.
+LOG
+  got=$(flaky_list "$d/st.log" | tr '\n' ' ')
+  [ "$got" = "SwiftTesting.probeFirstRedThenGreen() SwiftTesting.redirectIsNotFollowed(status:) " ] && ok "Swift Testing 的用例：重跑后通过的认出来（带参数的也认）；一次就过的、重跑还红的不算" || no "Swift Testing 的先红后绿得到「${got}」"
+  printf '◇ Test "显示名" started.\n◇ Test "显示名" started (repetition 2).\n✔ Test "显示名" passed after 0.001 seconds.\n' > "$d/st2.log"
+  [ "$(flaky_list "$d/st2.log")" = "SwiftTesting.unrecognized" ] && ok "重跑过但名字认不出来的：记成 SwiftTesting.unrecognized，不无声放过" || no "名字认不出来的重跑被漏掉了：$(flaky_list "$d/st2.log")"
+  cat "$d/log" "$d/st.log" > "$d/mix.log"
+  [ "$(flaky_list "$d/mix.log" | wc -l | tr -d ' ')" = 4 ] && ok "两种格式混在一份日志里：各认各的" || no "混合日志认出 $(flaky_list "$d/mix.log" | wc -l) 条"
+  # 崩溃：xcodebuild 不重跑崩溃的用例，日志里没有它的 failed / passed 行（照 run 48066260448 抄的），那一轮是红，这里不该认出什么
+  cat > "$d/crash.log" <<'LOG'
+Test Case '-[YuanhuiZhangbenTests.FlakyProbeCrashTests testProbeCrashThenGreen]' started (Iteration 1 of 2).
+YuanhuiZhangbenTests/FlakyProbeCrashTests.swift:9: Fatal error: x
+Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.
+Test Suite 'FlakyProbeCrashTests' started at 2026-12-08 05:06:53.206.
+Test Suite 'FlakyProbeCrashTests' passed at 2026-12-08 05:06:53.206.
+** TEST FAILED **
+LOG
+  [ -z "$(flaky_list "$d/crash.log")" ] && ok "测试进程崩溃（xcodebuild 不重跑，整轮是红）：不认成先红后绿" || no "崩溃被认成了先红后绿"
 
   # ---- 记台账：假 gh ----
   mkdir -p "$d/bin"

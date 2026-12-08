@@ -128,17 +128,7 @@ summary() {
       echo "$reds"
       echo
     fi
-    # 先红后绿：失败后当场重跑通过的（-retry-tests-on-failure）。这一轮算过，但每一条都要进偶发台账（后面「偶发台账」一步）
-    local flaky
-    flaky=$(awk -F'\t' '{ id = $1 "." $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; if ($4 == "failed") red[id]++ }
-      END { for (j = 1; j <= m; j++) if (red[ids[j]] > 0 && last[ids[j]] == "passed") printf "- `%s`（先红 %d 次）\n", ids[j], red[ids[j]] }' "$tsv")
-    if [ -n "$flaky" ]; then
-      echo "先红后绿的用例（第一次红，当场重跑后通过；算过，但要记偶发台账）："
-      echo
-      echo "$flaky"
-      echo
-    fi
-    echo "只统计 XCTest 格式的用例（日志里的 Test Case 行）；Release / Beta 检查里跑的用例不在这份日志里，算在各自的阶段时长里。"
+    echo "上面的条数和时长只统计 XCTest 格式的用例（日志里的 Test Case 行），ShopCore 里 Swift Testing 写的用例不在表里；Release / Beta 检查里跑的用例不在这份日志里，算在各自的阶段时长里。"
     echo
   else
     echo "（日志里没有读到用例：还没跑到测试，或者编译就失败了）"
@@ -155,6 +145,15 @@ summary() {
     else
       echo "整轮 $tm 分钟（从「选测」一步算起，不含它之前拉代码的几秒）；预算线 $budget 分钟（上限 $limit 分钟的 ${BUDGET_PCT}%），离上限还有 $left 分钟。"
     fi
+  fi
+  # 先红后绿（XCTest 和 Swift Testing 的用例都认，和「偶发台账」一步用同一个脚本）：失败后当场重跑通过的（-retry-tests-on-failure）。这一轮算过，但每一条都要进偶发台账（后面「偶发台账」一步）
+  local flaky
+  flaky=$("$(dirname "$SELF")/ios-flaky.sh" --list "$log" 2>/dev/null | sed 's/^/- `/; s/$/`/') || flaky="- （ios-flaky.sh 没跑成，看后面「偶发台账」一步）"
+  if [ -n "$log" ] && [ -f "$log" ] && [ -n "$flaky" ]; then
+    echo "先红后绿的用例（第一次红，当场重跑后通过；算过，但要记偶发台账）："
+    echo
+    echo "$flaky"
+    echo
   fi
   rm -f "$tsv"
 }
@@ -230,8 +229,12 @@ EOF
   has "重跑的用例只算一条，红看最后一次，时间都算" "| 界面测试 | 2 | 1.5 | 0 | 1 |"
   has "两次都红的列为红" "- \`S16UITests.testBroken\`（30 秒）"
   hasnt "先红后绿的不列为红" "- \`S16UITests.testFlaky\`（20 秒）"
-  has "先红后绿的单独列一段（名字带测试目标，和台账里的一样）" "- \`YuanhuiZhangbenUITests.S16UITests.testFlaky\`（先红 1 次）"
-  hasnt "两次都红的不算先红后绿" "- \`S16UITests.testBroken\`（先红"
+  has "先红后绿的单独列一段（名字带测试目标，和台账里的一样）" "- \`YuanhuiZhangbenUITests.S16UITests.testFlaky\`"
+  hasnt "两次都红的不算先红后绿" "- \`YuanhuiZhangbenUITests.S16UITests.testBroken\`"
+  # Swift Testing 的用例先红后绿也要列出来（哪怕日志里一条 XCTest 用例都没有）
+  printf '◇ Test planRejectExamples() started.\n◇ Test planRejectExamples() started (repetition 2).\n✔ Test planRejectExamples() passed after 0.001 seconds.\n' > "$d/st.log"
+  out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/st.log" "" "" 0 2>/dev/null)
+  has "Swift Testing 的用例先红后绿也列出来" "- \`SwiftTesting.planRejectExamples()\`"
   # 两个测试目标里同名的类和方法是两条用例：一条红一条绿，红的不能被当成先红后绿藏掉
   printf "Test Case '-[First.Same testX]' failed (7.000 seconds).\nTest Case '-[Second.Same testX]' passed (1.000 seconds).\n" > "$d/two.log"
   out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/two.log" "" "" 0 2>/dev/null)
