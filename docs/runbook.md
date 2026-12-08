@@ -334,6 +334,12 @@ unset A S K
   - 转正（`on`）后的规则：PR 和 push 到 main 查账，账上有就不建模拟器、不跑 xcodebuild，直接成功，摘要里带被引用的 run 链接；夜间和手动触发永远照跑（也会查一次账写进摘要，但不跳过）。转正是单独一个 PR。
   - 关掉：把 `IOS_DEDUP` 改成 `off`（不查账，照常跑）。
   - 本机看指纹：`scripts/ci/ios-fingerprint.sh --print`；查账：`scripts/ci/ios-fingerprint.sh --lookup <指纹>`；自检：`scripts/ci/ios-fingerprint.sh --self-test`（假仓库 + 假 gh，不连 GitHub）。
+- **增量基线（评审后的小修只补跑相关的）**：PR 按起点（`base...head`）算出来要跑全量、而**这个分支上已经有一轮全量通过并记了账**时，选测改用「相对那一轮改了哪些文件」来选（逐个文件比账里的文件清单和现在检出的代码，不依赖提交历史，rebase、强推之后照样能用）。全量过了以后只改一个页面 → 单元测试 + 冒烟集 + 那个页面的测试；又碰到公共层 → 还是全量。
+  - 按起点算本来就不是全量的 PR 一律照旧，不看基线。
+  - 基线必须是：本仓库 ios 工作流的一次 success、带 `ios-full-pass-*` 产物、账里的工具链和现在一模一样、产物内容和它自己的指纹对得上。找不到、或任何一步出错，照旧全量。
+  - 摘要里会写明用了哪一轮当基线、相对它改了哪些文件。增量选出来的那一轮是选测，**不记账**；所以基线一直是最近那次真正的全量，后面的修改是累加着比的。
+  - 关掉：`ios.yml`「选测」一步的 `IOS_INCREMENTAL` 改成 `off`（和以前完全一样）。**头两周每晚的全量如果红了，先查是不是增量基线漏选的；漏一次就关掉开关复盘。**
+  - 本机看某个分支有没有基线：`scripts/ci/ios-fingerprint.sh --baseline --branch <分支> --out <临时目录>`；相对它改了什么：`scripts/ci/ios-fingerprint.sh --changed-since <临时目录>/manifest.txt`。
 - **选测规则**：`scripts/ci/ios-test-map.txt`（冒烟集、全量路径、路径 → UI 测试，文件开头写了格式和匹配规则）。选测脚本 `scripts/ci/ios-select-tests.sh`；改完映射跑 `scripts/ci/ios-select-tests.sh --self-test`，想看某个分支会选什么：`git diff --name-only origin/main...<分支> | scripts/ci/ios-select-tests.sh --files -`。映射里的测试名找不到（改名、删了）时脚本直接失败，不会静默少跑。CI 还会核对选中的每个 UI 测试在日志里确实「passed」。
 - **加新页面 / 新目录**：在映射里补一条 `ui` 规则，否则这个目录的改动一律按全量跑。新写的 UI 测试类改动时自动跑自己，不用登记。一个目录里的类型被别的目录用到（比如进货页用卖出目录的 `SellFixture`、`CameraStrip`），它的规则要包含用它的目录的测试；`--self-test` 的「跨目录引用核对」会按顶层类型名 grep 检查（App 的页面、扫码层、网络层，ShopCore 的各模块），缺了就报错。扫码层 `ios/App/Scanner/` 大家都用，一律全量。
 - **main 红了**：`merge-pr.sh` 查 ios 工作流在 main 上最近一轮跑完的全量（push / schedule / workflow_dispatch，不算被取消的），不是 success 就拒绝合并所有 PR（改名 / 移动的文件新旧路径都算进选测和 `ios_needed`）。先看那轮 run 哪条测试红：

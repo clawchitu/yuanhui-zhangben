@@ -56,6 +56,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          # 增量基线（docs/ci-slim-plan.md 3.2）：按 PR 起点算是全量、而这个分支上已经有一轮全量通过并记了账时，
+          # 只按「相对那一轮改了哪些文件」来选。on 开，off 关（关掉就和以前完全一样）。
+          IOS_INCREMENTAL: on
+          HEAD_REF: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # 各步骤开始的时间记在这个文件里，最后「度量」一步用它算各阶段耗时
@@ -71,7 +76,10 @@ jobs:
             # 联调脚本的保护测试（替身 initdb / pg_ctl，不起真库、不碰模拟器）：不停、不删外部的 PGDATA 目录
             bash ios/scripts/test/redeem-live.test.sh
             bash ios/scripts/test/reprice-live.test.sh
-            scripts/ci/ios-select-tests.sh --base "$BASE" --head "$HEAD" > "$list"
+            inc=(); note="$RUNNER_TEMP/ios-select-note-${{ github.run_id }}-${{ github.run_attempt }}.md"
+            if [ "$IOS_INCREMENTAL" = on ]; then inc=(--incremental-branch "$HEAD_REF" --baseline-dir "$RUNNER_TEMP/ios-baseline-${{ github.run_id }}-${{ github.run_attempt }}" --note "$note"); fi
+            # ${inc[@]+…}：bash 3.2 下空数组直接展开会报 unbound variable
+            scripts/ci/ios-select-tests.sh --base "$BASE" --head "$HEAD" ${inc[@]+"${inc[@]}"} > "$list"
           else
             echo "选测：$EVENT 触发，跑全量" >&2
             echo FULL > "$list"
@@ -81,7 +89,9 @@ jobs:
           echo "list=$list" >> "$GITHUB_OUTPUT"
           {
             echo "### iOS CI：$([ $mode = full ] && echo 全量 || echo 选测)"
+            [ -s "${note:-}" ] && { cat "$note"; echo; }
             [ $mode = select ] && { echo '```'; cat "$list"; echo '```'; }
+            true
           } >> "$GITHUB_STEP_SUMMARY"
           echo "模式：$mode"; cat "$list"
       - name: 输入指纹和账（空跑：只记录「账上有没有」，不跳过任何东西）

@@ -3,6 +3,10 @@
 #
 # 用法（在仓库根下）：
 #   scripts/ci/ios-select-tests.sh --base <SHA> --head <SHA>   用 git diff base...head 的文件列表
+#       后面可以再加 --incremental-branch <PR 的分支名> --baseline-dir <临时目录> [--note <文件>]（增量基线）：
+#       按 PR 起点算出来是全量时，再看这个分支上有没有一轮「全量通过并记了账」的运行（scripts/ci/ios-fingerprint.sh --baseline）；
+#       有，就改用「相对那一轮改了哪些文件」来选。那一轮测过的东西不用因为 PR 早先碰过公共层再整轮重来。
+#       按起点算本来就不是全量的，一律照旧，不看基线。找不到基线、任何一步出错，也照旧（全量）。
 #   scripts/ci/ios-select-tests.sh --files <文件>              文件列表从文件里读（一行一个路径，- 表示标准输入）
 #   scripts/ci/ios-select-tests.sh --self-test                 用几组典型改动检查规则（改了映射后跑一下）
 # 输出（标准输出）：
@@ -10,10 +14,12 @@
 #   否则一行一个 xcodebuild -only-testing 的测试标识（单元测试两个 target + 冒烟集 + 选出来的 UI 测试）。
 # 为什么这么选，写在标准错误里（CI 日志里看得到）。
 # 映射里写的测试类 / 方法在 ios/UITests 里找不到时退出码 2（防止改名后静默少跑）。
-# 兼容 macOS 自带的 bash 3.2（没有关联数组、mapfile）。
+# 兼容 macOS 自带的 bash 3.2（没有关联数组、mapfile）。变量后面紧跟中文时一律写成 ${变量}（bash 3.2 在 UTF-8 locale 下的毛病）。
 set -euo pipefail
 set -f   # 规则里的 * 是给 [[ == ]] 用的模式，不让 shell 当成文件名展开
 cd "$(dirname "$0")/../.."
+SELF="$PWD/scripts/ci/$(basename "$0")"
+FP="${IOS_FP_SCRIPT:-$PWD/scripts/ci/ios-fingerprint.sh}"   # 自检时换成假的
 MAP="${IOS_TEST_MAP:-scripts/ci/ios-test-map.txt}"
 UITESTS=ios/UITests
 UI_TARGET=YuanhuiZhangbenUITests
@@ -47,7 +53,7 @@ validate_map() {
       smoke) set -- $rest ;;
       ui) set -- $rest; shift ;;
       full|none) continue ;;
-      *) echo "映射里有不认识的类型「$kind」：$kind $rest" >&2; bad=1; continue ;;
+      *) echo "映射里有不认识的类型「${kind}」：$kind $rest" >&2; bad=1; continue ;;
     esac
     for t in "$@"; do
       test_exists "$(norm "$t")" || { echo "映射里的测试找不到（改名或删了？）：$t" >&2; bad=1; }
@@ -92,7 +98,7 @@ select_tests() {
         if [ ! -f "$f" ]; then
           say "$f 删掉了，不用跑"; matched=1
         elif grep -qE "class[[:space:]]+$cls[[:space:]]*:" "$f"; then
-          say "$f → $cls（改了测试本身）"; picked="$picked $UI_TARGET/$cls"; matched=1
+          say "$f → ${cls}（改了测试本身）"; picked="$picked $UI_TARGET/$cls"; matched=1
         else
           say "$f 不是以类名命名的测试文件（共用辅助代码？）→ 全量"; full=1; matched=1
         fi ;;
@@ -164,7 +170,7 @@ cross_dir_check() {
         x=$(while IFS= read -r y; do
               grep -qxF "$y" <<<"$ta" || grep -qxF "${y%/*}" <<<"$ta" || echo "$y"
             done <<<"$tb")
-        [ -z "$x" ] || { echo "  [错] $u 用了 $f 的 $t，改它时缺 $(tr '\n' ' ' <<<"$x")"; bad=1; }
+        [ -z "$x" ] || { echo "  [错] $u 用了 $f 的 ${t}，改它时缺 $(tr '\n' ' ' <<<"$x")"; bad=1; }
       done
     done
   done
@@ -172,8 +178,47 @@ cross_dir_check() {
   return $bad
 }
 
+# PR 上的选测：标准输入是 PR 起点到 head 的改动文件；参数是增量基线用的分支名、临时目录、说明写到哪
+pick_pr() {
+  local branch="$1" bdir="$2" notef="$3" res r run url changed res2 n
+  res=$(select_tests)
+  if [ "$res" != FULL ] || [ -z "$branch" ] || [ -z "$bdir" ]; then printf '%s\n' "$res"; return 0; fi
+  # 按起点算是全量，看有没有增量基线
+  r=$("$FP" --baseline --branch "$branch" --out "$bdir" 2>/dev/null) || r="MISS 找基线的脚本出错"
+  case "$r" in
+    HIT\ *) read -r _ run url <<<"$r" ;;
+    *) say "增量基线：没有（${r#MISS }）→ 照旧全量"; echo FULL; return 0 ;;
+  esac
+  [[ "$run" =~ ^[0-9]+$ ]] && [ -s "$bdir/manifest.txt" ] || { say "增量基线：返回的内容不对 → 照旧全量"; echo FULL; return 0; }
+  changed=$("$FP" --changed-since "$bdir/manifest.txt" 2>/dev/null) || { say "增量基线：算不出相对 run $run 改了哪些文件 → 照旧全量"; echo FULL; return 0; }
+  n=$(grep -c . <<<"$changed" || true)
+  say "增量基线：run $run 已全量通过，相对它改了 $n 个文件，按这些文件重新选"
+  res2=$(printf '%s\n' "$changed" | select_tests) || { say "增量基线：重新选测出错 → 照旧全量"; echo FULL; return 0; }
+  if [ "$res2" = FULL ]; then
+    say "增量基线：相对 run $run 的改动仍然命中全量 → 全量"
+    [ -z "$notef" ] || echo "按 PR 起点算要跑全量；相对最近一次全量通过的 [run $run]($url) 改了 $n 个文件，仍然命中全量规则，所以还是全量。" > "$notef"
+    echo FULL; return 0
+  fi
+  [ -z "$notef" ] || {
+    echo "**增量基线**：按 PR 起点算要跑全量；但 [run $run]($url) 已经把当时那份代码全量测过，相对它只改了 $n 个文件，所以这一轮只补跑和这些文件相关的测试："
+    echo
+    printf '%s\n' "$changed" | sed 's/^/- `/; s/$/`/'
+  } > "$notef"
+  printf '%s\n' "$res2"
+}
+
 self_test() {
   local fail=0
+  # 两种 locale 都跑一遍（bash 3.2 对多字节的处理两边不一样）
+  if [ -z "${IOS_SELECT_SELF_TEST_INNER:-}" ]; then
+    local loc
+    for loc in C en_US.UTF-8; do
+      echo "选测脚本自检（LC_ALL=${loc}）："
+      IOS_SELECT_SELF_TEST_INNER=1 LC_ALL=$loc "$BASH" "$SELF" --self-test || fail=1
+    done
+    [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
+    return 0
+  fi
   check() { # 描述 期望(FULL|包含的测试|-不包含的测试) 文件...
     local desc="$1" want="$2" got; shift 2
     got=$(printf '%s\n' "$@" | select_tests 2>/dev/null)
@@ -182,7 +227,7 @@ self_test() {
       NOTFULL) [ "$got" != FULL ] ;;
       -*) [ "$got" != FULL ] && ! grep -qxF "${want#-}" <<<"$got" ;;
       *) grep -qxF "$want" <<<"$got" ;;
-    esac && echo "  [对] $desc" || { echo "  [错] $desc：期望 $want，得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
+    esac && echo "  [对] $desc" || { echo "  [错] ${desc}：期望 ${want}，得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
   }
   validate_map
   echo "选测规则自检："
@@ -226,18 +271,105 @@ self_test() {
   got=$(git -C "$g" -c core.quotepath=off diff --name-only --no-renames HEAD~1...HEAD | select_tests 2>/dev/null)
   rm -rf "$g"
   [ "$got" = FULL ] && echo "  [对] 把 Route.swift 挪出 Navigation → 全量" || { echo "  [错] 把 Route.swift 挪出 Navigation：得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
-  [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
+  # ---- 增量基线（假的 ios-fingerprint.sh：FAKE_BASE 是 --baseline 的回答，FAKE_CHANGED 是 --changed-since 的回答）----
+  local d; d=$(mktemp -d -t ios-select-inc)
+  cat > "$d/fp.sh" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_FP_LOG"
+case "$1" in
+  --baseline)
+    [ "${FAKE_BASE:-}" = ERR ] && exit 1
+    case "${FAKE_BASE:-}" in HIT*) [ -n "${FAKE_NO_MANIFEST:-}" ] || echo m > "$5/manifest.txt" ;; esac
+    echo "${FAKE_BASE:-MISS 没有}" ;;
+  --changed-since)
+    [ "${FAKE_CHANGED:-}" = ERR ] && exit 1
+    printf '%s' "${FAKE_CHANGED:-}" ;;
+  *) exit 2 ;;
+esac
+FAKE
+  chmod +x "$d/fp.sh"
+  export FAKE_FP_LOG="$d/fp.log"
+  inc() { # 描述 期望(FULL|NOTFULL|包含的测试|-不包含的测试) 分支 起点到 head 的改动文件...
+    local desc="$1" want="$2" br="$3" got; shift 3
+    rm -rf "$d/b" "$d/note.md"; mkdir -p "$d/b"; : > "$FAKE_FP_LOG"
+    got=$(printf '%s\n' "$@" | FP="$d/fp.sh" pick_pr "$br" "$d/b" "$d/note.md" 2>/dev/null)
+    case "$want" in
+      FULL) [ "$got" = FULL ] ;;
+      NOTFULL) [ "$got" != FULL ] && [ -n "$got" ] ;;
+      -*) [ "$got" != FULL ] && ! grep -qxF "${want#-}" <<<"$got" ;;
+      *) grep -qxF "$want" <<<"$got" ;;
+    esac && echo "  [对] $desc" || { echo "  [错] $desc：期望 $want，得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
+  }
+  local page=ios/App/Features/Expiry/ExpiryView.swift pub=ios/ShopCore/Sources/ShopCore/SyncClient/SyncEngine.swift
+  export FAKE_BASE="HIT 77 https://x/runs/77" FAKE_CHANGED="$page"$'\n'
+  inc "全量通过后只改了一个页面 → 选测" NOTFULL br "$pub" "$page"
+  inc "全量通过后只改了一个页面 → 跑这个页面的测试" "$UI_TARGET/S27UITests" br "$pub" "$page"
+  inc "全量通过后只改了一个页面 → 冒烟集照带" "$UI_TARGET/S16UITests/testSellOneThingFromHomeInTwoTaps" br "$pub" "$page"
+  inc "全量通过后只改了一个页面 → 单元测试照跑" ShopCoreTests br "$pub" "$page"
+  inc "全量通过后只改了一个页面 → 不跑无关的 S22dUITests" "-$UI_TARGET/S22dUITests" br "$pub" "$page"
+  grep -q "run 77\](https://x/runs/77)" "$d/note.md" && grep -qxF -- "- \`$page\`" "$d/note.md" && echo "  [对] 说明里有基线那一轮的链接和改动的文件" || { echo "  [错] 说明里没有基线链接或改动文件"; fail=1; }
+  grep -qxF -- "--baseline --branch br --out $d/b" "$FAKE_FP_LOG" && grep -qxF -- "--changed-since $d/b/manifest.txt" "$FAKE_FP_LOG" \
+    && echo "  [对] 用 PR 的分支名找基线，用基线的文件清单算改动" || { echo "  [错] 调 ios-fingerprint.sh 的参数不对：$(tr '\n' ';' < "$FAKE_FP_LOG")"; fail=1; }
+  FAKE_CHANGED="$page"$'\n'"$pub"$'\n'
+  inc "全量通过后又改了公共层 → 全量" FULL br "$pub" "$page"
+  grep -q "仍然命中全量规则" "$d/note.md" && echo "  [对] 仍是全量时说明里写明原因" || { echo "  [错] 仍是全量时说明没写"; fail=1; }
+  FAKE_CHANGED="ios/App/Features/Brandnew/X.swift"$'\n'
+  inc "全量通过后加了没登记的目录 → 全量" FULL br "$pub"
+  FAKE_CHANGED=""
+  inc "相对基线什么都没改 → 单元测试 + 冒烟" "$UI_TARGET/S20UITests/testUndoOneLine" br "$pub"
+  FAKE_CHANGED="docs/x.md"$'\n'".github/workflows/ios.yml"$'\n'
+  inc "相对基线只改了 CI 自己 → 不全量（和现有规则一样）" NOTFULL br "$pub"
+  FAKE_CHANGED="$page"$'\n'
+  FAKE_BASE="MISS 这个分支上没有成功的运行"
+  inc "基线取不到 → 退回 PR 起点的结果（全量）" FULL br "$pub" "$page"
+  [ ! -e "$d/note.md" ] && ! grep -q -- "--changed-since" "$FAKE_FP_LOG" && echo "  [对] 基线取不到时不写说明、不算改动" || { echo "  [错] 基线取不到时还写了说明或算了改动"; fail=1; }
+  FAKE_BASE=ERR
+  inc "找基线的脚本出错 → 全量" FULL br "$pub" "$page"
+  FAKE_BASE="HIT abc https://x"
+  inc "基线的 run id 不是数字 → 全量" FULL br "$pub" "$page"
+  FAKE_BASE="HIT 77 https://x/runs/77"
+  FAKE_NO_MANIFEST=1 inc "说找到了基线但没有文件清单 → 全量" FULL br "$pub" "$page"
+  FAKE_CHANGED=ERR
+  inc "算改动的脚本出错 → 全量" FULL br "$pub" "$page"
+  FAKE_CHANGED="$page"$'\n'
+  inc "没给分支名（没开增量基线）→ 全量，照旧" FULL "" "$pub" "$page"
+  [ ! -s "$FAKE_FP_LOG" ] && echo "  [对] 没开增量基线时不去找基线" || { echo "  [错] 没开增量基线时还是去找了基线"; fail=1; }
+  # 按起点算本来就不是全量：一律照旧，不看基线（哪怕基线会让它跑得更少或更多）
+  FAKE_CHANGED=""
+  inc "按起点算不是全量 → 照旧选（不因为基线少跑）" "$UI_TARGET/S27UITests" br "$page"
+  [ ! -s "$FAKE_FP_LOG" ] && echo "  [对] 按起点算不是全量时不去找基线" || { echo "  [错] 按起点算不是全量时去找了基线"; fail=1; }
+  unset FAKE_BASE FAKE_CHANGED
+  rm -rf "$d"
+  # 工作流里的接法：开关只有 on / off，只在 on 时把分支名传给脚本
+  local w=.github/workflows/ios.yml sw
+  sw=$(sed -n 's/^[[:space:]]*IOS_INCREMENTAL:[[:space:]]*\([a-z]*\).*$/\1/p' "$w" | head -1)
+  case "$sw" in on|off) echo "  [对] 工作流里的开关 IOS_INCREMENTAL 是「${sw}」" ;; *) echo "  [错] 工作流里读不到 IOS_INCREMENTAL（读到「${sw}」）"; fail=1 ;; esac
+  grep -qxF '            if [ "$IOS_INCREMENTAL" = on ]; then inc=(--incremental-branch "$HEAD_REF" --baseline-dir "$RUNNER_TEMP/ios-baseline-${{ github.run_id }}-${{ github.run_attempt }}" --note "$note"); fi' "$w" \
+    && grep -qxF '            scripts/ci/ios-select-tests.sh --base "$BASE" --head "$HEAD" ${inc[@]+"${inc[@]}"} > "$list"' "$w" \
+    && [ "$(grep -c 'ios-select-tests.sh --base' "$w")" = 1 ] \
+    && echo "  [对] 工作流只在开关是 on 时把增量基线的参数传给选测脚本" || { echo "  [错] 工作流里调选测脚本的写法变了"; fail=1; }
+  [ $fail -eq 0 ] || exit 1
 }
 
 case "${1:-}" in
   --base)
     base="${2:?}"; [ "${3:-}" = --head ] || { echo "用法见文件开头" >&2; exit 2; }; head="${4:?}"
+    shift 4; inc_branch="" bdir="" notef=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --incremental-branch) inc_branch="${2:-}"; shift 2 ;;
+        --baseline-dir) bdir="${2:-}"; shift 2 ;;
+        --note) notef="${2:-}"; shift 2 ;;
+        *) echo "用法见文件开头" >&2; exit 2 ;;
+      esac
+    done
     validate_map
     # --no-renames：改名 / 移动时旧路径作为删除出现（从 Navigation 挪走也算改了 Navigation）；quotepath=off：中文路径原样输出
-    git -c core.quotepath=off diff --name-only --no-renames "$base...$head" | select_tests ;;
+    files=$(git -c core.quotepath=off diff --name-only --no-renames "$base...$head")
+    printf '%s\n' "$files" | pick_pr "$inc_branch" "$bdir" "$notef" ;;
   --files)
     validate_map
     if [ "${2:?}" = - ]; then select_tests; else select_tests <"$2"; fi ;;
   --self-test) self_test ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,18p' "$SELF" >&2; exit 2 ;;
 esac
