@@ -265,7 +265,7 @@ FAKE
   out=$(GH_TIMEOUT=1 FAKE_FAIL=hang rec); rc=$?
   has "gh 卡住不返回：到时间就放弃，摘要里照实写没记上" '**没记上台账**（评论发不出去）'
   [ $rc -eq 0 ] && [ $((SECONDS - t0)) -lt 20 ] && ok "gh 卡住时不会一直等（每次调用有超时），退出码 0" || no "gh 卡住时等了 $((SECONDS - t0)) 秒，退出码 ${rc}"
-  out=$(cd "$d" && CALLER_PWD=$d && flaky_list "$(abspath log)" | tr '\n' ' ')
+  out=$(cd "$d" && "$BASH" "$SELF" --list log | tr '\n' ' ')   # 走脚本的真实入口
   [ "$out" = "YuanhuiZhangbenUITests.S23bUITests.testWrongOldPasswordAndRateLimit YuanhuiZhangbenTests.MoneyTests.testRound " ] && ok "相对路径按调用时所在的目录找日志" || no "相对路径没找到日志：${out}"
   out=$(rec "$d/log" "")
   has "没配台账 issue 号：摘要里写明没记上，用例照列" '没有配置台账 issue 号'
@@ -309,6 +309,7 @@ FAKE
   grep -qxF -- '-only-testing:YuanhuiZhangbenUITests/S15UITests' "$x/args" && ok "选测的参数照旧传给 xcodebuild" || no "选测的参数没传到 xcodebuild：${got}"
   rc=0; runstep failed || rc=$?
   [ $rc -ne 0 ] && ok "真跑一遍：测试最后是红（两次都红），这一步是红" || no "测试红了这一步却是绿"
+  [ "$(grep -c '^---$' "$x/args")" = 1 ] && ok "测试红了也只调一次 xcodebuild（没有把整步包进循环里反复跑）" || no "测试红了之后 xcodebuild 被调了 $(grep -c '^---$' "$x/args") 次"
   rm -rf "$x"
   [ "$(grep -v '^[[:space:]]*#' "$w" | grep -c -- '-test-iterations\|-retry-tests\|-run-tests-until-failure\|-test-repetition')" = 1 ] && ok "工作流里只有这一处重跑参数" || no "工作流里别处还有重跑参数"
   grep -qxF '          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"' <<<"$s" && ok "判红绿的那一行还在（两次都红仍然是红）" || no "xcodebuild test 判红绿的那一行变了"

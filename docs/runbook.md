@@ -347,6 +347,7 @@ unset A S K
   - 台账一步出错（连不上 GitHub、没权限）不影响红绿，摘要里会写「没记上台账」，要人工补记：在 #110 发一条评论，第一行写 `<!-- flaky:目标名.类名.方法名 -->`（和摘要里列的名字一样，比如 `YuanhuiZhangbenUITests.S16UITests.testUndoOneLine`）。gh 卡住时每次调用最多等 40 秒就放弃，同样写「没记上」；万一整步被 3 分钟超时砍掉，摘要里哪条用例后面没有记账结果，哪条就是没记上。
   - 名字：XCTest 的用例记成 `目标.类.方法`；ShopCore 里 Swift Testing 写的用例（日志行里没有目标和 Suite 名）记成 `SwiftTesting.函数名()`，不同 Suite 里同名的函数会算成同一条，看到时对照日志确认；重跑过但名字认不出来的记成 `SwiftTesting.unrecognized`，要去那一轮的日志里找是哪条。
   - 测试进程崩溃（`fatalError`、越界等）的用例 xcodebuild 不重跑，那一轮直接是红（12/8 实测）。
+  - 一轮里既有先红后绿、又有真红的用例时，xcodebuild 最后的 `Failing tests:` 会把重跑通过的 Swift Testing 用例也列进去（12/8 实测）。找这一轮为什么红，看摘要里「红的用例」和日志里最后一次结果是 failed 的，不要只看 `Failing tests:`。只有先红后绿、没有真红时没有这一段，整轮是绿。
   - 次数不许调到 2 以上；不许对整轮运行反复点 Re-run 直到绿（main 红了的处理见下面「main 红了」）。
   - 代价：真红的用例会跑两遍才报红（一条 9 分钟的遍历真红时多花 9 分钟）。
   - 关掉：去掉 `ios.yml` 里 `-retry-tests-on-failure -test-iterations 2` 那一行（回到一次红就是红）。本机看一份日志里有哪些先红后绿：`scripts/ci/ios-flaky.sh --list <xcodebuild.log>`；自检：`scripts/ci/ios-flaky.sh --self-test`。
