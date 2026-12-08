@@ -166,7 +166,7 @@ cross_dir_check() {
       for u in $(cd "$base" && grep -rlw --include='*.swift' "$t" $dirs | grep -v "^$d/" | sort -u); do
         tb=$(printf 'ios/%s\n' "$u" | select_tests 2>/dev/null)
         # 用它的文件本身改了就跑全量（Navigation 引用每个页面、AppServices 这类公共层）：
-        # 页面接到导航上由冒烟集的遍历兜着，不要求页面全量
+        # 页面接到导航上由冒烟集的「每页打开一次」兜着（每条路由开得出真页面），不要求页面全量
         [ "$tb" = FULL ] && continue
         # 缺的：B 的测试里不在 A 里的（A 选了整个类，就算包含这个类的单条方法）
         x=$(while IFS= read -r y; do
@@ -178,6 +178,31 @@ cross_dir_check() {
   done
   [ $bad -eq 0 ] && echo "  [对] 各文件的规则包含了引用它的文件的测试（App 页面、扫码层、网络层、ShopCore 模块）"
   return $bad
+}
+
+# 「每页打开一次」的路由清单和 App 的 Route 枚举逐条对照（界面测试进程读不到 App 的类型，清单是抄的）。
+# 参数：仓库根（自检里拿临时目录造反例用）。两边任何一边读不出来都算错，不当成「没有差别」。
+route_list_check() {
+  local root="${1:-}" rf tf a b d
+  [ -n "${root}" ] || root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  rf="${root}/ios/App/Features/Navigation/Route.swift"; tf="${root}/ios/UITests/EveryPageOpensUITests.swift"
+  [ -f "${rf}" ] && [ -f "${tf}" ] || { echo "  [错] 路由清单核对：找不到 Route.swift 或 EveryPageOpensUITests.swift"; return 1; }
+  # enum Route 里的 case（到枚举里第一个 var / func 为止；一行一个，或逗号分开）
+  a=$(awk '/^enum Route[: ]/{on=1; next} on && /^[[:space:]]*(var|func|static)[[:space:]]/{exit} on && /^}/{exit}
+           on && /^[[:space:]]*case[[:space:]]/{sub(/\/\/.*/, ""); sub(/^[[:space:]]*case[[:space:]]+/, ""); gsub(/[[:space:]]/, ""); n=split($0, x, ","); for(i=1;i<=n;i++) if (x[i] != "") print x[i]}' "${rf}" | sort)
+  # static let routes: [String] = [ … ] 里的字符串
+  b=$(awk '/static let routes: \[String\] = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on{sub(/\/\/.*/, ""); print}' "${tf}" | grep -oE '"[A-Za-z0-9]+"' | tr -d '"' | sort)
+  [ -n "${a}" ] || { echo "  [错] 路由清单核对：Route.swift 里没读出路由"; return 1; }
+  [ -n "${b}" ] || { echo "  [错] 路由清单核对：EveryPageOpensUITests.swift 里没读出清单"; return 1; }
+  if [ "${a}" != "${b}" ]; then
+    d=$(diff <(printf '%s\n' "${a}") <(printf '%s\n' "${b}") | grep -E '^[<>]' | tr '\n' ' ')
+    echo "  [错] 路由清单核对：Route 枚举和「每页打开一次」的清单不一样（< 只在 Route 里，> 只在清单里）：${d}"
+    return 1
+  fi
+  # 测试确实是照这份清单逐个打开、看的是 page.<路由>
+  grep -q 'for route in Self.routes' "${tf}" && grep -qF '"-uiRoute", route]' "${tf}" && grep -qF 'identifier: "page.\(route)"' "${tf}" \
+    || { echo "  [错] 路由清单核对：测试没有照清单逐个用 -uiRoute 打开并看 page.<路由>"; return 1; }
+  echo "  [对] 「每页打开一次」的清单和 Route 枚举一致（$(grep -c . <<<"${a}") 条路由）"
 }
 
 # PR 上的选测：标准输入是 PR 起点到 head 的改动文件；参数是增量基线用的分支名、临时目录、说明写到哪
@@ -235,7 +260,12 @@ self_test() {
   echo "选测规则自检："
   check "只改快过期页 → 不全量" NOTFULL ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → 跑 S27UITests" "$UI_TARGET/S27UITests" ios/App/Features/Expiry/ExpiryView.swift
-  check "只改快过期页 → 带冒烟的全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  check "只改快过期页 → 带冒烟的「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  check "只改快过期页 → 不跑 9 分钟的家用全页面遍历（决定 2）" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  check "改首页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Home/HomeView.swift
+  check "改设置页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Settings/SettingsView.swift
+  check "改设置页里的扫码枪页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Settings/ScannerStatusView.swift
+  check "只改「每页打开一次」自己 → 跑它" "$UI_TARGET/EveryPageOpensUITests" ios/UITests/EveryPageOpensUITests.swift
   check "只改快过期页 → 单元测试照跑" YuanhuiZhangbenTests ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → ShopCore 测试照跑" ShopCoreTests ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → 不跑无关的 S22dUITests" "-$UI_TARGET/S22dUITests" ios/App/Features/Expiry/ExpiryView.swift
@@ -264,6 +294,29 @@ self_test() {
   check "改整件换算 PackConversion（进货也用）→ 跑 S19UITests" "$UI_TARGET/S19UITests" ios/ShopCore/Sources/ShopCore/Basket/PackConversion.swift
   check "改商品图缓存（网络层 ProductImages 按文件登记、在用）→ 跑 S19UITests" "$UI_TARGET/S19UITests" ios/ShopCore/Sources/ShopCore/Images/ProductImageDisk.swift
   cross_dir_check || fail=1
+  route_list_check || fail=1
+  # 反例：真文件抄到临时目录里改坏，核对必须报错（加了路由没进清单、清单多一条、清单读不出、测试不再照清单打开）
+  local rr top; rr=$(mktemp -d -t ios-select-routes); top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  rl_bad() {
+    local desc="$1" file="$2" from="$3" to="$4"
+    mkdir -p "${rr}/ios/App/Features/Navigation" "${rr}/ios/UITests"
+    cp "${top}/ios/App/Features/Navigation/Route.swift" "${rr}/ios/App/Features/Navigation/Route.swift"
+    cp "${top}/ios/UITests/EveryPageOpensUITests.swift" "${rr}/ios/UITests/EveryPageOpensUITests.swift"
+    FROM="${from}" TO="${to}" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/ or die "反例没改到\n"' "${rr}/${file}" 2>/dev/null \
+      || { echo "  [错] ${desc}：反例没造出来（文件里找不到要改的那一段）"; fail=1; return; }
+    if route_list_check "${rr}" >/dev/null 2>&1; then echo "  [错] ${desc}：核对没报错"; fail=1; else echo "  [对] ${desc} → 核对报错"; fi
+  }
+  if [ -f "${top}/ios/UITests/EveryPageOpensUITests.swift" ]; then
+    rl_bad "Route 加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    case pending " "    case brandNew\n    case pending "
+    rl_bad "清单里少一条路由" ios/UITests/EveryPageOpensUITests.swift '"logout", ' ''
+    rl_bad "清单里多一条 Route 没有的" ios/UITests/EveryPageOpensUITests.swift '"logout", ' '"logout", "nowhere", '
+    rl_bad "清单挪了地方读不出来" ios/UITests/EveryPageOpensUITests.swift 'static let routes: [String] = [' 'static let routes = ['
+    rl_bad "测试不再照清单逐个打开" ios/UITests/EveryPageOpensUITests.swift 'for route in Self.routes {' 'for route in ["sell"] {'
+    rl_bad "测试看的不是 page.<路由>" ios/UITests/EveryPageOpensUITests.swift 'identifier: "page.\(route)"' 'identifier: "page.home"'
+  else
+    echo "  [错] 找不到 ios/UITests/EveryPageOpensUITests.swift，反例没法做"; fail=1
+  fi
+  rm -rf "${rr}"
   # 改名：Route.swift 挪到 Expiry 下，旧路径也要算（真的 git 仓库里做一次）
   local g; g=$(mktemp -d -t ios-select-rename)
   ( cd "$g" && git init -q && mkdir -p ios/App/Features/Navigation ios/App/Features/Expiry \
