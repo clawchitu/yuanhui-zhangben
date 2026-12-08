@@ -22,10 +22,16 @@
 # 改名 / 移动的文件新旧两个路径都算。
 
 # ---------- 冒烟集 ----------
-# 每页打开一次：家用身份把每条路由直接打开，页面标识出现、没崩。
-# 家用全页面遍历（S15UITests/testFamilyTraversalReachesEveryPage，12/8 实测一条 9 分钟）不在这里：
-# 它在全量（合并后、每晚）和改到首页 / 设置 / 导航的 PR 上跑（docs/ci-slim-plan.md 3.4 节，决定 2）。
-# 回滚：把下面这一行换回 smoke YuanhuiZhangbenUITests/S15UITests/testFamilyTraversalReachesEveryPage
+# 每页打开一次：家用身份把每条路由直接打开，页面标识出现、停 1 秒还在、没崩（12/8 实测一条 101–106 秒，那之后每页加了 1 秒停顿）。
+# 家用全页面遍历（S15UITests/testFamilyTraversalReachesEveryPage，12/8 实测一条 9 分钟）不在冒烟集里（docs/ci-slim-plan.md 3.4 节，决定 2）。
+# 它在这些时候跑：全量（合并后、每晚、手动、PR 命中下面的全量规则，导航在其中）；
+# PR 改到首页、设置、首次进入、换购（下面四条 ui 规则里写着）；PR 改了 S15UITests.swift 自己。
+# 其余不跑全量的 PR（别的页面、ShopCore 的购物篮 / 分摊 / 盘点等模块、网络层按文件登记的、图片资源、单元测试、CI 自己）都不跑它，只跑「每页打开一次」。
+# 回滚（恢复成每个 PR 都跑遍历），三处一起改，否则「选测」一步的自检会红：
+#   1. 下面这一行换回 smoke YuanhuiZhangbenUITests/S15UITests/testFamilyTraversalReachesEveryPage
+#   2. scripts/ci/ios-select-tests.sh 里描述以「[决定 2]」开头的两条 check 删掉
+#   3. 同一个文件里「不跑家用全页面遍历」的两条 check（购物篮、CI 映射）删掉，「带「每页打开一次」」的两条也删掉
+#   或者直接 revert 引入它的 PR（#113）。
 smoke YuanhuiZhangbenUITests/EveryPageOpensUITests/testFamilyOpensEveryPage
 # 收银员遍历：权限边界（新加的入口通到家用页，PR 上就要测出来）
 smoke YuanhuiZhangbenUITests/S15UITests/testCashierTraversalNeverReachesFamilyPages

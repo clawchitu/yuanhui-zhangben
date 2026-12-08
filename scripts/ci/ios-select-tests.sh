@@ -187,9 +187,24 @@ route_list_check() {
   [ -n "${root}" ] || root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   rf="${root}/ios/App/Features/Navigation/Route.swift"; tf="${root}/ios/UITests/EveryPageOpensUITests.swift"
   [ -f "${rf}" ] && [ -f "${tf}" ] || { echo "  [错] 路由清单核对：找不到 Route.swift 或 EveryPageOpensUITests.swift"; return 1; }
-  # enum Route 里的 case（到枚举里第一个 var / func 为止；一行一个，或逗号分开）
-  a=$(awk '/^enum Route[: ]/{on=1; next} on && /^[[:space:]]*(var|func|static)[[:space:]]/{exit} on && /^}/{exit}
-           on && /^[[:space:]]*case[[:space:]]/{sub(/\/\/.*/, ""); sub(/^[[:space:]]*case[[:space:]]+/, ""); gsub(/[[:space:]]/, ""); n=split($0, x, ","); for(i=1;i<=n;i++) if (x[i] != "") print x[i]}' "${rf}" | sort)
+  # enum Route 里的全部 case：整个枚举从头读到配对的右花括号，只认枚举这一层的 case（switch 里的 case 在更深一层）。
+  # 这一层的 case 只要有一行不是「case 名字[, 名字…]」（带关联值、原始值、块注释），就输出 UNPARSED，下面当错处理。
+  a=$(awk '
+    !on && /^enum Route[: ]/ { on = 1; depth = 0 }
+    on {
+      line = $0; sub(/\/\/.*/, "", line)
+      if (depth == 1 && line ~ /^[[:space:]]*case[[:space:]]/) {
+        t = line; sub(/^[[:space:]]*case[[:space:]]+/, "", t); gsub(/[[:space:]]/, "", t)
+        if (t !~ /^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*$/) { print "UNPARSED"; exit }
+        n = split(t, x, ","); for (i = 1; i <= n; i++) print x[i]
+      } else if (depth == 1 && line ~ /(^|[^A-Za-z0-9_])case[[:space:]]/) { print "UNPARSED"; exit }   # 前面带修饰的 case（@available(…) case x）
+      if (line ~ /\/\*|\*\//) { print "UNPARSED"; exit }
+      o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line); depth += o - c
+      if (seen && depth <= 0) { closed = 1; exit }
+      if (o > 0) seen = 1
+    }
+    END { if (on && !closed) print "UNPARSED" }' "${rf}" | sort)
+  if grep -qx UNPARSED <<<"${a}"; then echo "  [错] 路由清单核对：Route 枚举里有读不懂的写法（case 带关联值 / 原始值、块注释，或花括号没配上），没法对照"; return 1; fi
   # static let routes: [String] = [ … ] 里的字符串
   b=$(awk '/static let routes: \[String\] = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on{sub(/\/\/.*/, ""); print}' "${tf}" | grep -oE '"[A-Za-z0-9]+"' | tr -d '"' | sort)
   [ -n "${a}" ] || { echo "  [错] 路由清单核对：Route.swift 里没读出路由"; return 1; }
@@ -202,6 +217,7 @@ route_list_check() {
   # 测试确实是照这份清单逐个打开、看的是 page.<路由>
   grep -q 'for route in Self.routes' "${tf}" && grep -qF '"-uiRoute", route]' "${tf}" && grep -qF 'identifier: "page.\(route)"' "${tf}" \
     || { echo "  [错] 路由清单核对：测试没有照清单逐个用 -uiRoute 打开并看 page.<路由>"; return 1; }
+  # 这一道只是按字面找那三段代码：拦不住「代码还在但不断言了」，那种改动靠评审看测试文件的 diff
   echo "  [对] 「每页打开一次」的清单和 Route 枚举一致（$(grep -c . <<<"${a}") 条路由）"
 }
 
@@ -260,11 +276,19 @@ self_test() {
   echo "选测规则自检："
   check "只改快过期页 → 不全量" NOTFULL ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → 跑 S27UITests" "$UI_TARGET/S27UITests" ios/App/Features/Expiry/ExpiryView.swift
-  check "只改快过期页 → 带冒烟的「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" ios/App/Features/Expiry/ExpiryView.swift
-  check "只改快过期页 → 不跑 9 分钟的家用全页面遍历（决定 2）" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  # [决定 2] 开头的两条是「家用全页面遍历不在冒烟集里」的钉子；回滚决定 2 时和映射里的冒烟行一起改（见映射文件里的说明）
+  check "[决定 2] 只改快过期页 → 带冒烟的「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  check "[决定 2] 只改快过期页 → 不跑 9 分钟的家用全页面遍历" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Expiry/ExpiryView.swift
   check "改首页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Home/HomeView.swift
   check "改设置页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Settings/SettingsView.swift
   check "改设置页里的扫码枪页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Settings/ScannerStatusView.swift
+  # 决定 2 批准的范围是「家用全页面遍历只在全量和改到导航 / 首页 / 设置时跑」：不跑全量的其余改动（页面、ShopCore 的非公共模块、网络层按文件登记的、CI 自己）都不跑遍历，都带「每页打开一次」
+  check "改 ShopCore 购物篮（不是页面，也不全量）→ 不跑家用全页面遍历" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/ShopCore/Sources/ShopCore/Basket/PackConversion.swift
+  check "改 ShopCore 购物篮 → 带「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" ios/ShopCore/Sources/ShopCore/Basket/PackConversion.swift
+  check "改 CI 映射自己 → 不跑家用全页面遍历，带「每页打开一次」" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" scripts/ci/ios-test-map.txt
+  check "改 CI 映射自己 → 带「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" scripts/ci/ios-test-map.txt
+  check "改首次进入（设置页用它的 DeviceNamePicker）→ 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Onboarding/OnboardingView.swift
+  check "改换购面板（首页直接弹它）→ 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Redeem/RedeemPanel.swift
   check "只改「每页打开一次」自己 → 跑它" "$UI_TARGET/EveryPageOpensUITests" ios/UITests/EveryPageOpensUITests.swift
   check "只改快过期页 → 单元测试照跑" YuanhuiZhangbenTests ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → ShopCore 测试照跑" ShopCoreTests ios/App/Features/Expiry/ExpiryView.swift
@@ -308,6 +332,10 @@ self_test() {
   }
   if [ -f "${top}/ios/UITests/EveryPageOpensUITests.swift" ]; then
     rl_bad "Route 加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    case pending " "    case brandNew\n    case pending "
+    rl_bad "Route 在计算属性后面加了一条路由、清单没加" ios/App/Features/Navigation/Route.swift "    func isAllowed(" "    case brandNew\n\n    func isAllowed("
+    rl_bad "Route 的 case 带原始值（读不懂）→ 当错，不当一致" ios/App/Features/Navigation/Route.swift "    case pending " '    case pending = "p" '
+    rl_bad "Route 的 case 前面带修饰（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " "    @available(iOS 18, *) case brandNew\n    case pending "
+    rl_bad "Route 里有块注释（读不懂）→ 当错" ios/App/Features/Navigation/Route.swift "    case pending " "    /* case old */\n    case pending "
     rl_bad "清单里少一条路由" ios/UITests/EveryPageOpensUITests.swift '"logout", ' ''
     rl_bad "清单里多一条 Route 没有的" ios/UITests/EveryPageOpensUITests.swift '"logout", ' '"logout", "nowhere", '
     rl_bad "清单挪了地方读不出来" ios/UITests/EveryPageOpensUITests.swift 'static let routes: [String] = [' 'static let routes = ['
