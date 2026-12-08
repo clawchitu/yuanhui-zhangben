@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# iOS CI 度量：从 xcodebuild 的测试日志和各步骤的时间戳里，摘出「这一轮时间花在哪」，输出 Markdown（写进运行摘要）。
+# 只读日志、只加输出，不决定跑什么，也不决定红绿（docs/ci-slim-plan.md 第四节第 1 步）。
+#
+# 用法（在仓库根下）：
+#   scripts/ci/ios-summary.sh --log <xcodebuild.log> [--phases <文件>] [--mode full|select] [--now <秒>]
+#   scripts/ci/ios-summary.sh --self-test
+# --phases：每行「阶段名<TAB>开始时间（date +%s）」，按时间先后；一个阶段的时长 = 下一行的时间 − 这一行的时间，
+#           最后一个阶段算到 --now（不给就是现在）。
+# 输出：
+#   各阶段耗时；xcodebuild test 里单元测试、界面测试各多少条、多少分钟；最慢 10 条用例；红的用例；
+#   整轮时长超过预算线（上限的 75%）时多一段警告，并打印一行 ::warning::（Actions 会显示成黄色提示）。
+#   上限直接读 .github/workflows/ios.yml 里的 timeout-minutes，不另抄一份。
+# 兼容 macOS 自带的 bash 3.2 和 awk。
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+WORKFLOW=.github/workflows/ios.yml   # 自检时用 IOS_WORKFLOW 换成假的
+UI_TARGET=YuanhuiZhangbenUITests
+BUDGET_PCT=75
+
+timeout_min() {
+  local t w="${IOS_WORKFLOW:-$WORKFLOW}"
+  t=$(sed -n 's/^[[:space:]]*timeout-minutes:[[:space:]]*\([0-9][0-9]*\).*$/\1/p' "$w" | head -1)
+  [ -n "$t" ] || { echo "读不到 $w 里的 timeout-minutes" >&2; return 1; }
+  echo "$t"
+}
+
+# 秒 → 「12.3」分钟
+mins() { awk -v s="$1" 'BEGIN { printf "%.1f", s / 60 }'; }
+
+# 日志 → 每条用例一行：目标<TAB>类<TAB>方法<TAB>结果<TAB>秒
+# 行的样子：Test Case '-[YuanhuiZhangbenUITests.S15UITests testFoo]' passed (12.345 seconds).
+cases() {
+  awk '
+    /Test Case .-\[[A-Za-z0-9_]+\.[A-Za-z0-9_]+ [A-Za-z0-9_]+\]. (passed|failed|skipped) \([0-9.]+ seconds\)/ {
+      s = $0
+      sub(/^.*Test Case .-\[/, "", s)
+      id = s; sub(/\].*$/, "", id)              # 目标.类 方法
+      rest = s; sub(/^[^\]]*\]. /, "", rest)     # passed (12.345 seconds).
+      split(id, a, /[. ]/)
+      split(rest, b, /[ (]+/)
+      printf "%s\t%s\t%s\t%s\t%s\n", a[1], a[2], a[3], b[1], b[2]
+    }' "$1"
+}
+
+summary() {
+  local log="$1" phases="$2" mode="$3" now="$4"
+  local limit budget tsv
+  limit=$(timeout_min)
+  budget=$((limit * BUDGET_PCT / 100))
+  tsv=$(mktemp -t ios-summary)
+  if [ -n "$log" ] && [ -f "$log" ]; then cases "$log" > "$tsv"; fi
+
+  echo "### 这一轮时间花在哪${mode:+（$mode）}"
+  echo
+
+  # ---- 各阶段 ----
+  local total=0 xcode=0
+  if [ -n "$phases" ] && [ -s "$phases" ]; then
+    echo "| 阶段 | 分钟 |"
+    echo "|---|---|"
+    local names=() starts=() n t i end d
+    while IFS=$'\t' read -r n t; do
+      [ -n "$n" ] && [[ "$t" =~ ^[0-9]+$ ]] || continue
+      names+=("$n"); starts+=("$t")
+    done < "$phases"
+    for ((i = 0; i < ${#names[@]}; i++)); do
+      if [ $((i + 1)) -lt ${#names[@]} ]; then end=${starts[$((i + 1))]}; else end=$now; fi
+      d=$((end - starts[i])); [ $d -lt 0 ] && d=0
+      echo "| ${names[$i]} | $(mins $d) |"
+      [ "${names[$i]}" = "xcodebuild test" ] && xcode=$d
+    done
+    if [ ${#names[@]} -gt 0 ]; then
+      total=$((now - starts[0])); [ $total -lt 0 ] && total=0
+      echo "| **合计** | **$(mins $total)** |"
+    fi
+    echo
+  else
+    echo "（没有各阶段的时间记录）"
+    echo
+  fi
+
+  # ---- xcodebuild test 里面 ----
+  if [ -s "$tsv" ]; then
+    echo "xcodebuild test 里面："
+    echo
+    echo "| 部分 | 实跑条数 | 分钟 | 跳过 | 红 |"
+    echo "|---|---|---|---|---|"
+    awk -F'\t' -v ui="$UI_TARGET" -v xcode="$xcode" '
+      { k = ($1 == ui) ? "界面测试" : "单元测试（" $1 "）"
+        if (!(k in seen)) { seen[k] = 1; order[++n] = k }
+        if ($4 == "skipped") skip[k]++; else { ran[k]++; sec[k] += $5; all += $5 }
+        if ($4 == "failed") bad[k]++ }
+      END {
+        for (i = 1; i <= n; i++) { k = order[i]
+          printf "| %s | %d | %.1f | %d | %d |\n", k, ran[k], sec[k] / 60, skip[k], bad[k] }
+        if (xcode > 0 && xcode >= all)
+          printf "| 编译和其他（这一步的时长减去用例时长） | | %.1f | | |\n", (xcode - all) / 60
+      }' "$tsv"
+    echo
+    echo "最慢的 10 条用例："
+    echo
+    echo "| 秒 | 用例 | 结果 |"
+    echo "|---|---|---|"
+    awk -F'\t' '$4 != "skipped" { printf "%s\t%s.%s\t%s\n", $5, $2, $3, $4 }' "$tsv" \
+      | sort -t$'\t' -k1,1nr | head -10 \
+      | awk -F'\t' '{ printf "| %.0f | `%s` | %s |\n", $1, $2, ($3 == "passed" ? "过" : "红") }'
+    echo
+    if awk -F'\t' '$4 == "failed" { f = 1 } END { exit !f }' "$tsv"; then
+      echo "红的用例："
+      echo
+      awk -F'\t' '$4 == "failed" { printf "- `%s.%s`（%.0f 秒）\n", $2, $3, $5 }' "$tsv"
+      echo
+    fi
+  else
+    echo "（日志里没有读到用例：还没跑到测试，或者编译就失败了）"
+    echo
+  fi
+
+  # ---- 预算线 ----
+  if [ $total -gt 0 ]; then
+    local tm=$((total / 60)) left
+    left=$((limit - tm))
+    if [ $tm -ge $budget ]; then
+      echo "> ⚠️ **这一轮 $tm 分钟，超过预算线 $budget 分钟**（上限 $limit 分钟，还剩 $left 分钟）。先给测试减重，不要先调高上限（docs/ci-slim-plan.md）。"
+      echo "::warning title=iOS CI 超过预算线::这一轮 $tm 分钟，预算线 $budget 分钟，上限 $limit 分钟，还剩 $left 分钟" >&2
+    else
+      echo "整轮 $tm 分钟；预算线 $budget 分钟（上限 $limit 分钟的 ${BUDGET_PCT}%），离上限还有 $left 分钟。"
+    fi
+  fi
+  rm -f "$tsv"
+}
+
+self_test() {
+  local d fail=0 out err
+  d=$(mktemp -d -t ios-summary-test)
+  # 真实日志的样子（run 47932541480 里摘的格式）；数字是编的，方便算
+  cat > "$d/x.log" <<'EOF'
+Test Suite 'All tests' started at 2026-12-07 15:07:17.123.
+Test Case '-[YuanhuiZhangbenTests.MoneyTests testA]' started.
+Test Case '-[YuanhuiZhangbenTests.MoneyTests testA]' passed (6.000 seconds).
+Test Case '-[ShopCoreTests.RolesTests testB]' passed (12.000 seconds).
+	 Executed 2 tests, with 0 failures (0 unexpected) in 18.000 (18.100) seconds
+/path/ios/UITests/S15UITests.swift:10: error: -[YuanhuiZhangbenUITests.S15UITests testBad] : XCTAssertTrue failed
+Test Case '-[YuanhuiZhangbenUITests.S15UITests testFamilyTraversalReachesEveryPage]' passed (540.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S15UITests testBad]' failed (60.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testQuick]' passed (30.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S27LiveUITests testLive]' skipped (0.100 seconds).
+EOF
+  printf '准备\t1000\nxcodebuild test\t1060\nRelease 构建检查\t1960\n清理\t2200\n' > "$d/p.txt"
+  printf 'jobs:\n  a:\n    timeout-minutes: 100  # x\n' > "$d/w100.yml"
+  printf 'jobs:\n  a:\n    timeout-minutes: 40\n' > "$d/w40.yml"
+  has() { # 描述 期望出现的一行（整行相等）
+    grep -qxF -- "$2" <<<"$out" && echo "  [对] $1" || { echo "  [错] $1：没有这一行「$2」"; fail=1; }
+  }
+  hasnt() { grep -qF -- "$2" <<<"$out" && { echo "  [错] $1：不该出现「$2」"; fail=1; } || echo "  [对] $1"; }
+  echo "度量脚本自检："
+  out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/x.log" "$d/p.txt" 全量 2260 2>"$d/err")
+  has "准备 60 秒 = 1.0 分钟" "| 准备 | 1.0 |"
+  has "xcodebuild test 900 秒 = 15.0 分钟" "| xcodebuild test | 15.0 |"
+  has "最后一个阶段算到现在" "| 清理 | 1.0 |"
+  has "合计 21 分钟" "| **合计** | **21.0** |"
+  has "界面测试 3 条实跑、10.5 分钟、跳过 1、红 1" "| 界面测试 | 3 | 10.5 | 1 | 1 |"
+  has "App 单元测试单独一行" "| 单元测试（YuanhuiZhangbenTests） | 1 | 0.1 | 0 | 0 |"
+  has "ShopCore 单元测试单独一行" "| 单元测试（ShopCoreTests） | 1 | 0.2 | 0 | 0 |"
+  has "编译和其他 = 900 − 648 秒 = 4.2 分钟" "| 编译和其他（这一步的时长减去用例时长） | | 4.2 | | |"
+  has "最慢的排第一" "| 540 | \`S15UITests.testFamilyTraversalReachesEveryPage\` | 过 |"
+  has "红的用例列出来" "- \`S15UITests.testBad\`（60 秒）"
+  hasnt "跳过的不进最慢榜" "S27LiveUITests.testLive"
+  has "没超预算时写余量" "整轮 21 分钟；预算线 75 分钟（上限 100 分钟的 75%），离上限还有 79 分钟。"
+  [ -s "$d/err" ] && { echo "  [错] 没超预算却打印了警告"; fail=1; } || echo "  [对] 没超预算不打印警告"
+  # 上限 40 分钟 → 预算线 30 分钟；把现在拨到 31 分钟后
+  out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" 全量 2860 2>"$d/err")
+  grep -qF "超过预算线 30 分钟**（上限 40 分钟，还剩 9 分钟）" <<<"$out" && echo "  [对] 超预算时摘要里有警告" || { echo "  [错] 超预算时摘要里没有警告"; fail=1; }
+  grep -q "^::warning " "$d/err" && echo "  [对] 超预算时打印 ::warning::" || { echo "  [错] 超预算时没有 ::warning::"; fail=1; }
+  # 没有日志、没有时间记录也不报错（编译失败、被取消的那几轮）
+  out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/none.log" "$d/none.txt" "" 0 2>/dev/null) \
+    && grep -qF "没有读到用例" <<<"$out" && echo "  [对] 没有日志时照常输出" || { echo "  [错] 没有日志时出错"; fail=1; }
+  # 上限读的是真的工作流文件
+  local real; real=$(timeout_min) && [ "$real" -ge 30 ] && echo "  [对] 读到 $WORKFLOW 的上限 $real 分钟" || { echo "  [错] 读不到 $WORKFLOW 的上限"; fail=1; }
+  rm -rf "$d"
+  [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
+}
+
+log="" phases="" mode="" now=""
+case "${1:-}" in
+  --self-test) self_test; exit 0 ;;
+  "") sed -n '2,14p' "$0" >&2; exit 2 ;;
+esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --log) log="${2:?}"; shift 2 ;;
+    --phases) phases="${2:?}"; shift 2 ;;
+    --mode) mode="${2:-}"; shift 2 ;;
+    --now) now="${2:?}"; shift 2 ;;
+    *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+  esac
+done
+[ -n "$now" ] || now=$(date +%s)
+case "$mode" in full) mode=全量 ;; select) mode=选测 ;; esac
+summary "$log" "$phases" "$mode" "$now"

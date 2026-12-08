@@ -36,7 +36,10 @@ jobs:
   ios-ci:
     name: ios-ci
     runs-on: [self-hosted, macOS, yuanhui]
-    timeout-minutes: 100  # 全量约 76 分钟（D-1129-1）；PR 选测约 10–15 分钟
+    # 上限 100 分钟。12/8 实测全量 86–89 分钟（界面测试 83 分钟），余量只剩 11–14 分钟；PR 选测 19–47 分钟。
+    # 预算线是上限的 75%（75 分钟）：超过时「度量」一步在运行摘要里警告。超了先给测试减重，不要先调高上限
+    # （两周里调过三次：45 → 75 → 100，都是撞线之后才处理，见 docs/ci-slim-plan.md）。
+    timeout-minutes: 100
     defaults:
       run:
         working-directory: ios
@@ -53,9 +56,14 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          # 各步骤开始的时间记在这个文件里，最后「度量」一步用它算各阶段耗时
+          PHASES="$RUNNER_TEMP/ios-phases-${{ github.run_id }}-${{ github.run_attempt }}.txt"
+          echo "PHASES=$PHASES" >> "$GITHUB_ENV"
+          printf '准备（选测、xcodegen、建并启动模拟器）\t%s\n' "$(date +%s)" > "$PHASES"
           list="$RUNNER_TEMP/ios-tests-${{ github.run_id }}.txt"
           if [ "$EVENT" = pull_request ]; then
             scripts/ci/ios-select-tests.sh --self-test
+            scripts/ci/ios-summary.sh --self-test
             # 联调脚本的保护测试（替身 initdb / pg_ctl，不起真库、不碰模拟器）：不停、不删外部的 PGDATA 目录
             bash ios/scripts/test/redeem-live.test.sh
             bash ios/scripts/test/reprice-live.test.sh
@@ -94,6 +102,7 @@ jobs:
         # NSUnbufferedIO：xcodebuild 输出接管道时按块缓冲，日志里几十分钟看不到进度
         run: |
           set -o pipefail
+          printf 'xcodebuild test\t%s\n' "$(date +%s)" >> "$PHASES"
           list="${{ steps.pick.outputs.list }}"
           args=()
           if [ "${{ steps.pick.outputs.mode }}" = select ]; then
@@ -112,6 +121,7 @@ jobs:
       - name: 选测：核对选中的 UI 测试真的跑了（防止名字写错被 -only-testing 静默跳过）
         if: steps.pick.outputs.mode == 'select'
         run: |
+          printf '核对选中的测试\t%s\n' "$(date +%s)" >> "$PHASES"
           bad=0
           while IFS= read -r t; do
             case "$t" in
@@ -128,15 +138,26 @@ jobs:
           exit $bad
       - name: Release 构建检查（没有演示会话和会话夹具，§14 S15-4）
         run: |
+          printf 'Release 构建检查\t%s\n' "$(date +%s)" >> "$PHASES"
           scripts/release-check.sh "${{ steps.sim.outputs.udid }}" "$RUNNER_TEMP/yuanhui-dd-rel-${{ github.run_id }}" \
             "$DERIVED/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app/YuanhuiZhangben.debug.dylib"
       - name: Beta 构建检查（同一套检查跑 Beta 配置，二进制里应有 IP 回退地址，§8 S21）
         run: |
+          printf 'Beta 构建检查\t%s\n' "$(date +%s)" >> "$PHASES"
           scripts/release-check.sh --config Beta "${{ steps.sim.outputs.udid }}" "$RUNNER_TEMP/yuanhui-dd-beta-${{ github.run_id }}" \
             "$DERIVED/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app/YuanhuiZhangben.debug.dylib"
       - name: 清理自己建的模拟器
         if: always()
         run: |
+          [ -n "${PHASES:-}" ] && printf '清理\t%s\n' "$(date +%s)" >> "$PHASES" || true
           scripts/sim-destroy.sh "${{ steps.sim.outputs.udid }}"
           [ -n "${DERIVED:-}" ] && rm -rf "$DERIVED" || true
           rm -rf "$RUNNER_TEMP/yuanhui-dd-rel-${{ github.run_id }}" "$RUNNER_TEMP/yuanhui-dd-beta-${{ github.run_id }}"
+      - name: 度量（各阶段耗时、最慢 10 条用例、离上限还有多少；只加输出，出错也不影响红绿）
+        if: always()
+        continue-on-error: true
+        working-directory: .
+        run: |
+          scripts/ci/ios-summary.sh --log "$RUNNER_TEMP/xcodebuild.log" --phases "${PHASES:-/dev/null}" \
+            --mode "${{ steps.pick.outputs.mode }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f "${PHASES:-}"
