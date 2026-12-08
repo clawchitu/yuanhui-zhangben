@@ -14,6 +14,11 @@
 #   scripts/ci/ios-fingerprint.sh --check --event <事件> --ref <ref> --switch <off|dryrun|on> --entry-dir <目录> [--summary <文件>]
 #       工作流用：算指纹、把账的内容写到 <目录>（fingerprint.txt、manifest.txt）、查账、按开关和触发方式定这一轮跳不跳。
 #       标准输出是给 $GITHUB_OUTPUT 的几行：fp=…、hit_run=…、skip=true|false；说明文字追加到 --summary（没给就打到标准错误）。
+#   scripts/ci/ios-fingerprint.sh --baseline --branch <分支名> --out <目录>
+#       增量基线用：找这个分支上最近一轮「全量通过并记了账」的运行（同样经过核实，工具链还得和现在一样），
+#       把它账里的 fingerprint.txt、manifest.txt 下到 <目录>。找到输出「HIT <run id> <链接>」，否则「MISS <原因>」，退出码都是 0。
+#   scripts/ci/ios-fingerprint.sh --changed-since <manifest 文件>
+#       当前 HEAD 相对那份文件清单改了哪些文件（内容或权限变了的、新加的、删掉的），一行一个路径。
 #   scripts/ci/ios-fingerprint.sh --self-test
 #
 # 谁查账（--check 的规则）：
@@ -68,9 +73,20 @@ fp_of() { shasum -a 256 | cut -c1-32; }
 # 文件清单：以后「只补跑改到的部分」要拿它和新的一轮逐个文件比
 manifest() { git -C "${1:-.}" -c core.quotepath=off ls-tree -r HEAD -- $PATHS; }
 
+# 核实一轮运行能不能当证据：本仓库的 ios 工作流、已经跑完、结论 success、不是 fork 来的。能 → 输出它的链接，退出 0
+verify_run() {
+  local run="$1" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" info st co pa rp hr url
+  [[ "$run" =~ ^[0-9]+$ ]] || return 1
+  info=$(gh api "repos/$repo/actions/runs/$run" \
+    --jq '[.status, (.conclusion // "-"), .path, .repository.full_name, (.head_repository.full_name // "-"), .html_url] | @tsv' 2>/dev/null) || return 1
+  IFS=$'\t' read -r st co pa rp hr url <<<"$info"
+  [ "$st" = completed ] && [ "$co" = success ] && [ "$pa" = "$WORKFLOW_PATH" ] && [ "$rp" = "$repo" ] && [ "$hr" = "$repo" ] || return 1
+  echo "$url"
+}
+
 # 查账
 lookup() {
-  local fp="$1" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" arts run info n=0
+  local fp="$1" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" arts run url n=0
   [[ "$fp" =~ ^[0-9a-f]{32}$ ]] || { echo "MISS 指纹格式不对"; return 0; }
   arts=$(gh api "repos/$repo/actions/artifacts?name=${ART_PREFIX}${fp}&per_page=100" \
     --jq '.artifacts | sort_by(.created_at) | reverse | .[] | select(.expired == false) | .workflow_run.id' 2>/dev/null) \
@@ -78,15 +94,52 @@ lookup() {
   for run in $arts; do
     [[ "$run" =~ ^[0-9]+$ ]] || continue
     n=$((n + 1))
-    info=$(gh api "repos/$repo/actions/runs/$run" \
-      --jq '[.status, (.conclusion // "-"), .path, .repository.full_name, (.head_repository.full_name // "-"), .html_url] | @tsv' 2>/dev/null) || continue
-    local st co pa rp hr url
-    IFS=$'\t' read -r st co pa rp hr url <<<"$info"
-    if [ "$st" = completed ] && [ "$co" = success ] && [ "$pa" = "$WORKFLOW_PATH" ] && [ "$rp" = "$repo" ] && [ "$hr" = "$repo" ]; then
-      echo "HIT $run $url"; return 0
-    fi
+    if url=$(verify_run "$run"); then echo "HIT $run $url"; return 0; fi
   done
   if [ $n -eq 0 ]; then echo "MISS 账上没有这个指纹"; else echo "MISS 账上有 $n 条，但产出它的运行都没通过核实（没跑完、不是 success、或不是本仓库的 ios 工作流）"; fi
+}
+
+# 增量基线：这个分支上最近一轮全量通过并记了账的运行
+baseline() {
+  local branch="$1" out="$2" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" runs run aid url tc n=0
+  [ -n "$branch" ] || { echo "MISS 没给分支名"; return 0; }
+  tc=$(toolchain) || { echo "MISS 读不到现在的工具链版本"; return 0; }
+  # 分支名只用来查 API，先转义（分支名里可以有 /、# 等）
+  local q; q=$(printf '%s' "$branch" | jq -sRr @uri) || { echo "MISS 分支名转义出错"; return 0; }
+  runs=$(gh api "repos/$repo/actions/workflows/ios.yml/runs?branch=$q&status=success&per_page=30" \
+    --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | .id' 2>/dev/null) || { echo "MISS 查运行的 API 出错"; return 0; }
+  mkdir -p "$out" || { echo "MISS 建不了目录"; return 0; }
+  for run in $runs; do
+    [[ "$run" =~ ^[0-9]+$ ]] || continue
+    n=$((n + 1))
+    url=$(verify_run "$run") || continue
+    aid=$(gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
+      --jq "[.artifacts[] | select(.expired == false) | select(.name | startswith(\"$ART_PREFIX\"))] | sort_by(.created_at) | last | .id // empty" 2>/dev/null) || continue
+    [[ "$aid" =~ ^[0-9]+$ ]] || continue     # 这一轮没记账（选测，或者被跳过的）
+    rm -f "$out/a.zip" "$out/fingerprint.txt" "$out/manifest.txt"
+    gh api "repos/$repo/actions/artifacts/$aid/zip" > "$out/a.zip" 2>/dev/null || continue
+    unzip -p "$out/a.zip" fingerprint.txt > "$out/fingerprint.txt" 2>/dev/null && unzip -p "$out/a.zip" manifest.txt > "$out/manifest.txt" 2>/dev/null || continue
+    rm -f "$out/a.zip"
+    [ -s "$out/manifest.txt" ] || continue
+    # 账里的工具链要和现在一模一样：工具链变了，那轮全量就不能当基线
+    [ "$(grep -E '^(xcode|runtimes|macos|xcodegen) ' "$out/fingerprint.txt")" = "$tc" ] || continue
+    # 账里的文件清单要和账里的指纹对得上（防止产物内容不是这个脚本写的）
+    [ "$(sed '$d' "$out/fingerprint.txt" | fp_of)" = "$(sed -n '$s/^指纹 //p' "$out/fingerprint.txt")" ] || continue
+    echo "HIT $run $url"; return 0
+  done
+  rm -f "$out/a.zip" "$out/fingerprint.txt" "$out/manifest.txt"
+  if [ $n -eq 0 ]; then echo "MISS 这个分支上没有成功的运行"; else echo "MISS 这个分支上最近 $n 轮成功的运行里，没有全量通过并记了账、工具链也和现在一样的"; fi
+}
+
+# 当前 HEAD 相对一份文件清单改了哪些文件
+changed_since() {
+  local old="$1"
+  [ -s "$old" ] || { note "文件清单是空的或不存在：$old"; return 1; }
+  manifest > "$old.now" || return 1
+  # 清单每行「权限 类型 哈希<TAB>路径」：两边都有且前半段一样的不算，其余的路径都输出
+  awk -F'\t' 'NR == FNR { a[$2] = $1; next } { if (!($2 in a) || a[$2] != $1) print $2; seen[$2] = 1 }
+              END { for (p in a) if (!(p in seen)) print p }' "$old" "$old.now" | LC_ALL=C sort -u
+  rm -f "$old.now"
 }
 
 # 这类触发查不查账
@@ -233,6 +286,16 @@ case "$path" in
   repos/o/r/actions/artifacts\?name=ios-full-pass-*)
     [ "${FAKE_FAIL:-}" = arts ] && { echo "HTTP 500" >&2; exit 1; }
     body="$FAKE_ARTS" ;;
+  repos/o/r/actions/workflows/ios.yml/runs\?branch=*)
+    [ "${FAKE_FAIL:-}" = list ] && { echo "HTTP 500" >&2; exit 1; }
+    body="$FAKE_BRANCH_RUNS" ;;
+  repos/o/r/actions/runs/*/artifacts*)
+    id="${path#repos/o/r/actions/runs/}"; id="${id%%/*}"; v="FAKE_RUNARTS_$id"; body="${!v:-}"
+    [ -n "$body" ] || body='{"artifacts":[]}' ;;
+  repos/o/r/actions/artifacts/*/zip)
+    id="${path#repos/o/r/actions/artifacts/}"; id="${id%%/*}"
+    [ -f "$FAKE_ZIPS/$id.zip" ] || { echo "HTTP 404" >&2; exit 1; }
+    cat "$FAKE_ZIPS/$id.zip"; exit 0 ;;
   repos/o/r/actions/runs/*)
     [ "${FAKE_FAIL:-}" = runs ] && { echo "HTTP 500" >&2; exit 1; }
     v="FAKE_RUN_${path##*/}"; body="${!v:-}"
@@ -295,6 +358,80 @@ FAKE
   x=$(lk "abc; rm -rf /"); [ "$x" = "MISS 指纹格式不对" ] && ok "指纹格式不对 → MISS，不去调 API" || no "指纹格式不对时得到「${x}」"
   : > "$FAKE_LOG"; lk "$fp" >/dev/null
   grep -qxF "repos/o/r/actions/artifacts?name=ios-full-pass-${fp}&per_page=100" "$FAKE_LOG" && ok "按「ios-full-pass-<指纹>」这个名字查产物" || no "查产物的路径不对：$(head -1 "$FAKE_LOG")"
+
+  # ---- 相对一份文件清单改了哪些文件 ----
+  local cs="$d/cs"; mkdir -p "$cs"
+  csf() { ( cd "$g" && changed_since "$cs/m.txt" 2>/dev/null | tr '\n' ' ' ); }
+  manifest "$g" > "$cs/m.txt"
+  [ -z "$(csf)" ] && ok "和清单一样 → 没有改动" || no "和清单一样却报了改动：$(csf)"
+  echo a9 > "$g/ios/App/A.swift"; gitc commit -qam x
+  [ "$(csf)" = "ios/App/A.swift " ] && ok "改了一个文件 → 只报这一个" || no "改一个文件得到「$(csf)」"; back
+  echo n > "$g/ios/App/New.swift"; gitc add -A; gitc commit -qm x
+  [ "$(csf)" = "ios/App/New.swift " ] && ok "新加的文件报出来" || no "新加文件得到「$(csf)」"; back
+  gitc rm -q contracts/c.json; mkdir -p "$g/contracts"; echo keep > "$g/contracts/k.json"; gitc add -A; gitc commit -qm x
+  [ "$(csf)" = "contracts/c.json contracts/k.json " ] && ok "删掉的文件也报出来（旧路径）" || no "删文件得到「$(csf)」"; back
+  gitc mv ios/App/A.swift ios/App/B.swift; gitc commit -qm x
+  [ "$(csf)" = "ios/App/A.swift ios/App/B.swift " ] && ok "改名：新旧两个路径都报" || no "改名得到「$(csf)」"; back
+  chmod +x "$g/scripts/ci/map.txt"; gitc commit -qam x
+  [ "$(csf)" = "scripts/ci/map.txt " ] && ok "只改了权限也报" || no "改权限得到「$(csf)」"; back
+  echo d9 > "$g/docs/d.md"; gitc commit -qam x
+  [ -z "$(csf)" ] && ok "只改 docs/ → 没有改动（不在清单范围里）" || no "只改 docs 得到「$(csf)」"; back
+  echo 中 > "$g/ios/App/中文 名.swift"; gitc add -A; gitc commit -qm x
+  [ "$(csf)" = "ios/App/中文 名.swift " ] && ok "中文和带空格的路径原样报出" || no "中文路径得到「$(csf)」"; back
+  printf t > "$g/ios/App/$(printf 'a\tb').swift"; gitc add -A; gitc commit -qm x
+  [ "$(csf)" = '"ios/App/a\tb.swift" ' ] && ok "路径里有制表符：按 git 的引号转义写法原样报出（选测脚本见到带引号的路径一律全量）" || no "带制表符的路径得到「$(csf)」"; back
+  ( cd "$g" && changed_since "$cs/none.txt" >/dev/null 2>&1 ) && no "清单不存在时没有报错" || ok "清单不存在 → 报错（调用方据此退回全量）"
+  : > "$cs/empty.txt"; ( cd "$g" && changed_since "$cs/empty.txt" >/dev/null 2>&1 ) && no "清单是空的时没有报错" || ok "清单是空的 → 报错"
+  [ ! -e "$cs/m.txt.now" ] && ok "不留临时文件" || no "留下了临时文件"
+
+  # ---- 找增量基线：假 gh + 真的 zip ----
+  export FAKE_ZIPS="$d/zips"; mkdir -p "$FAKE_ZIPS"
+  mkzip() { # 产物 id、工具链那一行、[坏指纹]
+    local z="$d/mk"; rm -rf "$z"; mkdir -p "$z"
+    { echo v1; echo "ios 1111"; echo "$2"; } > "$z/doc"
+    { cat "$z/doc"; echo "指纹 ${3:-$(fp_of < "$z/doc")}"; } > "$z/fingerprint.txt"
+    manifest "$g" > "$z/manifest.txt"
+    ( cd "$z" && zip -q "$FAKE_ZIPS/$1.zip" fingerprint.txt manifest.txt )
+  }
+  bl() { rm -rf "$d/bl"; PATH="$d/bin:$PATH" GITHUB_REPOSITORY=o/r baseline "$1" "$d/bl"; }
+  bexp() { local got; got=$(bl "${3-feat/x}"); case "$got" in "$2"*) ok "$1" ;; *) no "$1：得到「${got}」" ;; esac; }
+  rart() { printf '{"artifacts":[{"id":%s,"name":"%s","expired":%s,"created_at":"2026-12-08T01:00:00Z"}]}' "$1" "$2" "$3"; }
+  export FAKE_BRANCH_RUNS='{"workflow_runs":[{"id":21,"created_at":"2026-12-08T01:00:00Z"},{"id":22,"created_at":"2026-12-08T03:00:00Z"},{"id":23,"created_at":"2026-12-08T02:00:00Z"}]}'
+  export FAKE_RUN_21="$good" FAKE_RUN_22="$good" FAKE_RUN_23="$good"
+  export FAKE_RUNARTS_21 FAKE_RUNARTS_22 FAKE_RUNARTS_23
+  FAKE_RUNARTS_21=$(rart 121 ios-full-pass-aaa false); mkzip 121 "xcode 假 1.0"
+  FAKE_RUNARTS_22='{"artifacts":[]}'
+  FAKE_RUNARTS_23=$(rart 123 ios-full-pass-bbb false); mkzip 123 "xcode 假 1.0"
+  bexp "最新的一轮是选测（没记账）→ 用次新的、记了账的那轮" "HIT 23 https://x/runs/N"
+  [ -s "$d/bl/manifest.txt" ] && cmp -s "$d/bl/manifest.txt" <(manifest "$g") && [ -s "$d/bl/fingerprint.txt" ] && [ ! -e "$d/bl/a.zip" ] \
+    && ok "基线的文件清单和指纹原文下到了指定目录" || no "基线目录里的内容不对"
+  : > "$FAKE_LOG"; bl "feat/x #1" >/dev/null
+  grep -qxF "repos/o/r/actions/workflows/ios.yml/runs?branch=feat%2Fx%20%231&status=success&per_page=30" "$FAKE_LOG" && ok "分支名转义后只查这个分支上成功的运行" || no "查运行的路径不对：$(head -1 "$FAKE_LOG")"
+  FAKE_RUN_23=$(run_json completed '"failure"' .github/workflows/ios.yml o/r o/r)
+  bexp "记了账的那轮后来变红 → 不用它，再往前找" "HIT 21 "
+  FAKE_RUN_23=$(run_json completed '"success"' .github/workflows/ios.yml o/r evil/r)
+  bexp "记了账的那轮来自 fork → 不用它" "HIT 21 "
+  FAKE_RUN_23="$good"
+  FAKE_RUNARTS_23=$(rart 123 ios-full-pass-bbb true)
+  bexp "那轮的产物过期了 → 不用它" "HIT 21 "
+  FAKE_RUNARTS_23=$(rart 123 other-artifact false)
+  bexp "那轮的产物不是账（名字不对）→ 不用它" "HIT 21 "
+  FAKE_RUNARTS_23=$(rart 123 ios-full-pass-bbb false)
+  mkzip 123 "xcode 假 0.9"
+  bexp "那轮的工具链和现在不一样 → 不用它" "HIT 21 "
+  mkzip 123 "xcode 假 1.0" 00000000000000000000000000000000
+  bexp "产物里的指纹和内容对不上 → 不用它" "HIT 21 "
+  rm "$FAKE_ZIPS/123.zip"
+  bexp "产物下不下来 → 不用它" "HIT 21 "
+  printf 'not a zip' > "$FAKE_ZIPS/123.zip"
+  bexp "下来的不是 zip → 不用它" "HIT 21 "
+  rm "$FAKE_ZIPS/121.zip" "$FAKE_ZIPS/123.zip"
+  bexp "一轮能用的都没有 → MISS" "MISS 这个分支上最近 3 轮成功的运行里"
+  [ ! -e "$d/bl/manifest.txt" ] && ok "MISS 时目录里不留文件清单" || no "MISS 时留下了文件清单"
+  FAKE_BRANCH_RUNS='{"workflow_runs":[]}'
+  bexp "这个分支上没有成功的运行 → MISS" "MISS 这个分支上没有成功的运行"
+  FAKE_FAIL=list bexp "查运行的 API 出错 → MISS" "MISS 查运行的 API 出错"
+  bexp "没给分支名 → MISS" "MISS 没给分支名" ""
 
   # ---- 定跳不跳：在假仓库里跑真的入口 ----
   mkdir -p "$g/scripts/ci"; cp "$SELF" "$g/scripts/ci/ios-fingerprint.sh"
@@ -408,11 +545,15 @@ FAKE
   [ $fail -eq 0 ] || exit 1
 }
 
-usage() { sed -n '2,24p' "$SELF" >&2; exit 2; }
+usage() { sed -n '2,30p' "$SELF" >&2; exit 2; }
 case "${1:-}" in
   --self-test) self_test ;;
   --print) doc=$(fp_doc); printf '%s\n' "$doc"; echo "指纹 $(printf '%s\n' "$doc" | fp_of)" ;;
   --lookup) lookup "${2:?}" ;;
+  --changed-since) changed_since "${2:?}" ;;
+  --baseline)
+    [ "${2:-}" = --branch ] && [ "${4:-}" = --out ] || usage
+    baseline "${3:-}" "${5:?}" ;;
   --check)
     shift; event="" ref="" sw="" dir="" sum=""
     while [ $# -gt 0 ]; do
