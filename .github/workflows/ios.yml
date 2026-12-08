@@ -94,8 +94,10 @@ jobs:
         env:
           IOS_DEDUP: dryrun
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
         run: |
-          scripts/ci/ios-fingerprint.sh --check --event "${{ github.event_name }}" --ref "${{ github.ref }}" --switch "$IOS_DEDUP" \
+          scripts/ci/ios-fingerprint.sh --check --event "$EVENT" --ref "$REF" --switch "$IOS_DEDUP" \
             --entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
       - name: xcodegen
         run: xcodegen generate

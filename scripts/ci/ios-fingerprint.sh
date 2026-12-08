@@ -2,7 +2,7 @@
 # iOS CI 的「输入指纹」和「全量通过的账」（docs/ci-slim-plan.md 3.1）。
 #
 # 指纹 = 测试的全部输入：ios/、contracts/、scripts/ci/ 三个目录的 git 树哈希 + .github/workflows/ios.yml 的内容哈希
-#        + 工具链（Xcode 版本、装着的 iOS 模拟器运行时、macOS 版本）。指纹相同，测试的输入就相同。
+#        + 工具链（Xcode 版本、装着的 iOS 模拟器运行时、macOS 版本、xcodegen 版本）。指纹相同，测试的输入就相同。
 #        一律从当前检出的提交（HEAD）算：PR 上 HEAD 是 GitHub 做的合并提交，也就是这一轮真正测的那份代码。
 # 账   = 运行产物。一轮全量全部步骤成功后，工作流上传一个名叫 ios-full-pass-<指纹> 的产物（里面是指纹原文和文件清单）。
 #        查账 = 按名字找产物，再用 API 核实产出它的那轮运行：是本仓库的 ios 工作流、已经跑完、结论是 success。
@@ -19,7 +19,7 @@
 # 谁查账（--check 的规则）：
 #   pull_request、push 到 main  → 查。开关 on 且账上有 → skip=true；开关 dryrun → 只写「转正后会跳过」，skip=false。
 #   schedule（夜间）、workflow_dispatch（手动）→ 不跳过，永远照跑（夜间那轮专门用来发现环境变化和偶发）。
-#       dryrun 下也查一次账、写进摘要，只为多一个对账样本。
+#       开关不是 off 时也查一次账、写进摘要，只为多一个对账样本。
 #   开关 off → 不查账，skip=false。
 # 任何一步出错（算不出指纹、工作区有没提交的改动、API 不通）→ skip=false，照常全测。
 # 兼容 macOS 自带的 bash 3.2；变量后面紧跟中文时一律写成 ${变量}（bash 3.2 在 UTF-8 locale 下的毛病）。
@@ -35,7 +35,7 @@ note() { echo "指纹：$*" >&2; }
 # 工具链：自检时用 IOS_FP_TOOLCHAIN 顶替
 toolchain() {
   if [ -n "${IOS_FP_TOOLCHAIN:-}" ]; then printf '%s\n' "$IOS_FP_TOOLCHAIN"; return 0; fi
-  local x r m
+  local x r m g
   x=$(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')
   # 装着、能用的 iOS 运行时全列上（sim-create.sh 从新到旧挨个试，用哪个事先不知道；多装、少装、升级一个都算工具链变了）
   r=$(xcrun simctl list runtimes -j | /usr/bin/python3 -c '
@@ -43,15 +43,18 @@ import json,sys
 rs=[r for r in json.load(sys.stdin)["runtimes"] if r.get("platform")=="iOS" and r.get("isAvailable")]
 print(" ".join(sorted(r["identifier"].rsplit(".",1)[-1]+"@"+r.get("buildversion","?") for r in rs)))')
   m=$(sw_vers -buildVersion)
-  [ -n "$x" ] && [ -n "$r" ] && [ -n "$m" ] || return 1
-  printf 'xcode %s\nruntimes %s\nmacos %s\n' "$x" "$r" "$m"
+  g=$(xcodegen --version | tr '\n' ' ' | sed 's/ *$//')   # 工程文件每轮由它生成，升级后构建设置可能变
+  [ -n "$x" ] && [ -n "$r" ] && [ -n "$m" ] && [ -n "$g" ] || return 1
+  printf 'xcode %s\nruntimes %s\nmacos %s\nxcodegen %s\n' "$x" "$r" "$m" "$g"
 }
 
 # 指纹原文（仓库目录作参数，默认当前目录）
 fp_doc() {
   local repo="${1:-.}" p h
-  # 这几个路径里有没提交的改动（已跟踪的文件被改、被删）→ HEAD 不等于真正要测的东西，不出指纹
-  git -C "$repo" diff --quiet HEAD -- $PATHS || { note "ios/、contracts/、scripts/ci/ 或 ios.yml 有没提交的改动，不出指纹"; return 1; }
+  # 这几个路径里有没提交的东西（改了、删了、暂存了没提交、多了没跟踪又没被 .gitignore 忽略的文件）
+  # → HEAD 不等于真正要测的东西，不出指纹。xcodegen 生成的工程在 .gitignore 里，不算
+  h=$(git -C "$repo" status --porcelain -- $PATHS) || { note "git status 出错"; return 1; }
+  [ -z "$h" ] || { note "ios/、contracts/、scripts/ci/ 或 ios.yml 有没提交的改动或没跟踪的文件，不出指纹"; return 1; }
   echo "v1"
   for p in $PATHS; do
     h=$(git -C "$repo" rev-parse --verify --quiet "HEAD:$p") || { note "HEAD 里没有 $p"; return 1; }
@@ -121,7 +124,7 @@ check() {
   if [ -z "$hit" ]; then
     say "账上没有：${why}。这一轮照常跑。"
   elif ! consults "$event" "$ref"; then
-    say "账上有：同一份输入已由 [run $hit]($url) 全量通过。这类触发（${event}）不查账，照常跑。"
+    say "账上有：同一份输入已由 [run $hit]($url) 全量通过。这类触发（${event}）永远不跳过，照常跑。"
   elif [ "$sw" = on ]; then
     skip=true
     say "**跳过测试：同一份输入已由 [run $hit]($url) 全量通过。** 这一轮不建模拟器、不跑 xcodebuild，直接以成功结束。"
@@ -154,6 +157,7 @@ self_test() {
   echo a > "$g/ios/App/A.swift"; echo c > "$g/contracts/c.json"; echo s > "$g/scripts/ci/map.txt"
   echo w > "$g/.github/workflows/ios.yml"; echo o > "$g/.github/workflows/server.yml"
   echo d > "$g/docs/d.md"; echo v > "$g/server/s.ts"; echo m > "$g/scripts/merge-pr.sh"
+  echo "ios/*.xcodeproj/" > "$g/.gitignore"
   gitc add -A; gitc commit -qm base
   fpg() { local doc; doc=$(fp_doc "$g" 2>/dev/null) || { echo ERR; return 0; }; printf '%s\n' "$doc" | fp_of; }
   base=$(fpg)
@@ -188,7 +192,12 @@ self_test() {
   # 没提交的改动：不出指纹
   echo dirty > "$g/ios/App/A.swift"; [ "$(fpg)" = ERR ] && ok "ios/ 里有没提交的改动 → 不出指纹" || no "有没提交的改动还出了指纹"
   gitc checkout -q -- ios/App/A.swift
-  echo x > "$g/ios/Generated.xcodeproj"; same "ios/ 里多了没跟踪的文件（xcodegen 生成的工程）→ 指纹不变"; rm "$g/ios/Generated.xcodeproj"
+  echo staged > "$g/ios/App/A.swift"; gitc add ios/App/A.swift; [ "$(fpg)" = ERR ] && ok "ios/ 里有暂存了没提交的改动 → 不出指纹" || no "有暂存的改动还出了指纹"
+  gitc reset -q --hard HEAD
+  echo u > "$g/ios/App/Untracked.swift"; [ "$(fpg)" = ERR ] && ok "ios/ 里多了没跟踪的源文件（会被编进去）→ 不出指纹" || no "有没跟踪的源文件还出了指纹"
+  rm "$g/ios/App/Untracked.swift"
+  mkdir "$g/ios/Gen.xcodeproj"; echo x > "$g/ios/Gen.xcodeproj/project.pbxproj"; same "ios/ 里多了 xcodegen 生成的工程（在 .gitignore 里）→ 指纹不变"; rm -rf "$g/ios/Gen.xcodeproj"
+  echo u > "$g/docs/untracked.md"; same "docs/ 里多了没跟踪的文件 → 指纹不变"; rm "$g/docs/untracked.md"
   rm -rf "$g/contracts"; gitc add -A; gitc commit -qm x; [ "$(fpg)" = ERR ] && ok "HEAD 里缺一个目录 → 不出指纹" || no "缺目录还出了指纹"; back
   # 文件清单
   [ "$(manifest "$g" | wc -l | tr -d ' ')" = 4 ] && manifest "$g" | grep -q "	ios/App/A.swift$" && ! manifest "$g" | grep -q "docs/" \
@@ -196,7 +205,8 @@ self_test() {
   # 真的仓库、真的工具链：能算出来，连算两次一样（本机没有 xcodebuild 时跳过）
   unset IOS_FP_TOOLCHAIN
   if command -v xcodebuild >/dev/null 2>&1 && toolchain >/dev/null 2>&1; then
-    x=$(toolchain); [ "$(toolchain)" = "$x" ] && grep -q "^xcode Xcode " <<<"$x" && grep -q "^runtimes iOS-" <<<"$x" && grep -q "^macos " <<<"$x" \
+    x=$(toolchain); [ "$(toolchain)" = "$x" ] && grep -q "^xcode Xcode [0-9.]* Build version [0-9A-Za-z]*$" <<<"$x" \
+      && grep -qE "^runtimes iOS-[0-9-]+@[0-9A-Za-z]+( iOS-[0-9-]+@[0-9A-Za-z]+)*$" <<<"$x" && grep -q "^macos [0-9A-Za-z]*$" <<<"$x" && grep -q "^xcodegen .*[0-9]" <<<"$x" \
       && ok "真的工具链读得到，连读两次一样" || no "真的工具链读不对：$x"
   else
     echo "  [跳过] 本机读不到 Xcode / 模拟器运行时"
@@ -257,12 +267,20 @@ FAKE
   expect "那轮被取消 → MISS" "MISS 账上有 1 条"
   FAKE_RUN_11=$(run_json in_progress null .github/workflows/ios.yml o/r o/r)
   expect "那轮还没跑完 → MISS" "MISS 账上有 1 条"
+  FAKE_RUN_11=$(run_json in_progress '"success"' .github/workflows/ios.yml o/r o/r)
+  expect "那轮状态不是 completed（哪怕结论栏写着 success）→ MISS" "MISS 账上有 1 条"
   FAKE_RUN_11=$(run_json completed '"success"' .github/workflows/other.yml o/r o/r)
   expect "产物是别的工作流传的 → MISS" "MISS 账上有 1 条"
   FAKE_RUN_11=$(run_json completed '"success"' .github/workflows/ios.yml o/r evil/r)
   expect "那轮来自 fork → MISS" "MISS 账上有 1 条"
   FAKE_RUN_11=$(run_json completed '"success"' .github/workflows/ios.yml x/y x/y)
   expect "那轮不是本仓库的 → MISS" "MISS 账上有 1 条"
+  FAKE_RUN_11=$(run_json completed '"success"' .github/workflows/ios.yml x/y o/r)
+  expect "那轮所属仓库不是本仓库（head 仓库是）→ MISS" "MISS 账上有 1 条"
+  FAKE_RUN_11="$good"
+  FAKE_ARTS='{"artifacts":[{"created_at":"2026-12-08T01:00:00Z","expired":false,"workflow_run":{"id":"11x"}}]}'
+  expect "产物里的 run id 不是数字 → MISS，不拿去拼 API 路径" "MISS 账上没有"
+  grep -q "runs/11x" "$FAKE_LOG" && no "用不是数字的 run id 调了 API" || ok "不是数字的 run id 没有拿去调 API"
   FAKE_RUN_11="$good"
   FAKE_ARTS="{\"artifacts\":[$(art 2026-12-08T01:00:00Z true 11)]}"
   expect "产物过期了 → MISS" "MISS 账上没有"
@@ -279,7 +297,8 @@ FAKE
   grep -qxF "repos/o/r/actions/artifacts?name=ios-full-pass-${fp}&per_page=100" "$FAKE_LOG" && ok "按「ios-full-pass-<指纹>」这个名字查产物" || no "查产物的路径不对：$(head -1 "$FAKE_LOG")"
 
   # ---- 定跳不跳：在假仓库里跑真的入口 ----
-  mkdir -p "$g/scripts/ci"; cp "$SELF" "$g/scripts/ci/ios-fingerprint.sh"   # 不提交：没跟踪的文件不影响指纹
+  mkdir -p "$g/scripts/ci"; cp "$SELF" "$g/scripts/ci/ios-fingerprint.sh"
+  gitc add -A; gitc commit -qm "脚本"   # 要提交：没跟踪的文件会让它不出指纹
   FAKE_ARTS="{\"artifacts\":[$(art 2026-12-08T01:00:00Z false 11)]}"; FAKE_RUN_11="$good"
   chk() { # 事件 ref 开关 → 输出 skip=…,hit_run=… 和摘要
     rm -rf "$d/entry" "$d/sum.md"
@@ -301,7 +320,7 @@ FAKE
   grep -q "^去重记录：switch=dryrun event=pull_request fp=[0-9a-f]\{32\} hit=11 skip=false$" "$d/chk.err" && ok "日志里有一行固定格式的去重记录" || no "日志里没有去重记录"
   want "dryrun + push main + 账上有 → 不跳过" push refs/heads/main dryrun false 11
   want "dryrun + 夜间 + 账上有 → 不跳过，但查了账" schedule refs/heads/main dryrun false 11
-  grep -q "这类触发（schedule）不查账，照常跑" "$d/sum.md" && ok "夜间的摘要写明不查账" || no "夜间的摘要没写不查账"
+  grep -q "这类触发（schedule）永远不跳过，照常跑" "$d/sum.md" && ok "夜间的摘要写明不跳过" || no "夜间的摘要没写不跳过"
   : > "$FAKE_LOG"; want "off + PR + 账上有 → 不跳过，也不查账" pull_request refs/pull/9/merge off false ""
   [ ! -s "$FAKE_LOG" ] && ok "off 时没有调 API" || no "off 时还是调了 API"
   want "不认识的开关当作 off" pull_request refs/pull/9/merge yes false ""
@@ -315,7 +334,7 @@ FAKE
   # 账的内容
   chk pull_request refs/pull/9/merge dryrun >/dev/null
   x=$(sed -n 's/^指纹 //p' "$d/entry/fingerprint.txt")
-  [ "$x" = "$(fpg)" ] && grep -q "^ios " "$d/entry/fingerprint.txt" && grep -q "^xcode 假 1.0$" "$d/entry/fingerprint.txt" && [ "$(wc -l < "$d/entry/manifest.txt" | tr -d ' ')" = 4 ] \
+  [ "$x" = "$(fpg)" ] && grep -q "^ios " "$d/entry/fingerprint.txt" && grep -q "^xcode 假 1.0$" "$d/entry/fingerprint.txt" && [ "$(wc -l < "$d/entry/manifest.txt" | tr -d ' ')" = 5 ] \
     && ok "账的内容：指纹原文 + 文件清单" || no "账的内容不对"
   grep -q "fp=$x " <<<"$(chk pull_request refs/pull/9/merge dryrun)" && ok "输出的 fp 就是账里的指纹" || no "输出的 fp 和账里的不一样"
   # 算不出指纹：不跳过、fp 为空（工作流据此不记账）、退出 0
@@ -332,6 +351,37 @@ FAKE
   if [ "$sw" != on ]; then
     ! grep -q "steps.fp.outputs.skip" "$w" && ok "开关不是 on：工作流里没有任何步骤看 skip（不会少跑东西）" || no "开关不是 on，工作流里却有步骤看 skip"
   fi
+  # 取一个步骤的原文：从「      - name: <开头>」到下一个「      - 」之前
+  step() { awk -v n="$1" 'index($0, "      - name: " n) == 1 { on = 1; print; next } on && /^      - / { exit } on { print }' "$w"; }
+  line_of() { awk -v n="$1" 'index($0, "      - name: " n) == 1 { print NR; exit }' "$w"; }
+  local fps rec
+  fps=$(step "输入指纹和账"); rec=$(step "记账")
+  [ -n "$fps" ] && [ -n "$rec" ] && ok "工作流里有「输入指纹和账」「记账」两步" || no "工作流里找不到「输入指纹和账」或「记账」"
+  # 什么时候往账上写：只在全量、前面每一步都成功、指纹算出来了的时候。这一行写错（比如选测也记、失败也记）将来就是漏测
+  grep -qxF "        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != ''" <<<"$rec" \
+    && ok "记账的条件：success() + 全量 + 有指纹（原文一字不差）" || no "记账一步的 if 条件变了"
+  [ "$(grep -c '^        if:' <<<"$rec")" = 1 ] && ok "记账一步只有一个 if" || no "记账一步的 if 不是正好一个"
+  grep -qxF "        continue-on-error: true" <<<"$rec" && ok "记账一步出错不影响红绿" || no "记账一步没有 continue-on-error: true"
+  grep -qxF "        continue-on-error: true" <<<"$fps" && ok "指纹一步出错不影响红绿" || no "指纹一步没有 continue-on-error: true"
+  ! grep -q '^        if:' <<<"$fps" && ok "指纹一步没有 if（每轮都算）" || no "指纹一步多了 if"
+  grep -qF -- '--switch "$IOS_DEDUP"' <<<"$fps" && [ "$(grep -c 'IOS_DEDUP' "$w")" = 3 ] && ok "开关只有一处定义，原样传给脚本" || no "开关不是原样传给脚本（或工作流里 IOS_DEDUP 出现的次数变了）"
+  grep -qF -- '--event "$EVENT" --ref "$REF"' <<<"$fps" && grep -qxF '          EVENT: ${{ github.event_name }}' <<<"$fps" && grep -qxF '          REF: ${{ github.ref }}' <<<"$fps" \
+    && ok "触发方式和 ref 经环境变量传给脚本" || no "触发方式或 ref 不是经环境变量传的"
+  grep -qxF '          path: ${{ runner.temp }}/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}' <<<"$rec" \
+    && grep -qF -- '--entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}"' <<<"$fps" \
+    && ok "记账传的就是指纹一步写的那个目录" || no "记账传的目录和指纹一步写的不是同一个"
+  # 记账必须排在三道检查之后、清理之前
+  local l_rec l_x l_rel l_beta l_clean l_fp l_gen
+  l_rec=$(line_of "记账"); l_x=$(line_of "xcodebuild test"); l_rel=$(line_of "Release 构建检查"); l_beta=$(line_of "Beta 构建检查")
+  l_clean=$(line_of "清理自己建的模拟器"); l_fp=$(line_of "输入指纹和账"); l_gen=$(line_of "xcodegen")
+  [ -n "$l_rec" ] && [ -n "$l_x" ] && [ -n "$l_rel" ] && [ -n "$l_beta" ] && [ -n "$l_clean" ] && [ -n "$l_fp" ] && [ -n "$l_gen" ] \
+    && [ "$l_x" -lt "$l_rel" ] && [ "$l_rel" -lt "$l_beta" ] && [ "$l_beta" -lt "$l_rec" ] && [ "$l_rec" -lt "$l_clean" ] \
+    && ok "记账排在 xcodebuild test、Release 检查、Beta 检查之后，清理之前" || no "记账一步的位置不对"
+  [ -n "$l_fp" ] && [ -n "$l_gen" ] && [ "$l_fp" -lt "$l_gen" ] && ok "指纹在 xcodegen 之前算（工作区还是干净的检出）" || no "指纹一步不在 xcodegen 之前"
+  # 三道检查都没有 continue-on-error、没有被改成 always()：它们失败，success() 才会是假
+  for x in "xcodebuild test" "Release 构建检查" "Beta 构建检查"; do
+    step "$x" | grep -q "continue-on-error\|always()" && no "「${x}」一步带了 continue-on-error 或 always()" || ok "「${x}」一步失败会让记账的 success() 为假"
+  done
   rm -rf "$d"
   [ $fail -eq 0 ] || exit 1
 }
