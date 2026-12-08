@@ -33,5 +33,6 @@
 
 ## CI
 
-- `server-ci`：每个 PR 都跑。`ios-ci`：只在改 `ios/**`、`contracts/**` 或 `.github/workflows/ios.yml` 时跑（本机自托管 runner，`~/actions-runner-yuanhui/`）。
+- `server-ci`：每个 PR 都跑。`ios-ci`：只在改 `ios/**`、`contracts/**`、`scripts/ci/**` 或 `.github/workflows/ios.yml` 时跑（本机自托管 runner，`~/actions-runner-yuanhui/`，只有一台，iOS 任务排队一个一个跑）。
+- 评审可以和 CI 同时开始，不必等 CI 绿；合并时仍要求当前 head 的 CI 全绿（`REVIEW.md` 第 3 节第 1 条）。
 - 验收里的每一条都要有自动化测试或截图作证据。
