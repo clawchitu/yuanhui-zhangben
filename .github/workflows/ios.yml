@@ -156,6 +156,11 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: |Test [Cc]ase|Executed|\*\* TEST" || true
           grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
+      - name: 探针（不合并）打印日志里和探针有关的行
+        if: always()
+        continue-on-error: true
+        run: |
+          grep -an -B2 -A4 'probeFirstRedThenGreen\|Failing tests\|\*\* TEST' "$RUNNER_TEMP/xcodebuild.log" | awk 'NR<=120' || true
       - name: 选测：核对选中的 UI 测试真的跑了（防止名字写错被 -only-testing 静默跳过）
         if: steps.pick.outputs.mode == 'select'
         run: |
