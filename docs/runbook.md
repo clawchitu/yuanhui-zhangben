@@ -340,11 +340,11 @@ unset A S K
   - 摘要里会写明用了哪一轮当基线、相对它改了哪些文件。增量选出来的那一轮是选测，**不记账**；所以基线一直是最近那次真正的全量，后面的修改是累加着比的。
   - 关掉：`ios.yml`「选测」一步的 `IOS_INCREMENTAL` 改成 `off`（和以前完全一样）。**头两周每晚的全量如果红了，先查是不是增量基线漏选的；漏一次就关掉开关复盘。**
   - 本机看某个分支有没有基线：`scripts/ci/ios-fingerprint.sh --baseline --branch <分支> --out <临时目录>`；相对它改了什么：`scripts/ci/ios-fingerprint.sh --changed-since <临时目录>/manifest.txt`。
-- **偶发失败（先红后绿）**：`xcodebuild test` 带 `-retry-tests-on-failure -test-iterations 2`，失败的用例当场重跑一次，第二次过了这条算过，两次都红才是红。重跑不是白重跑：
+- **偶发失败（先红后绿）**：`xcodebuild test` 带 `-retry-tests-on-failure -test-iterations 2`，失败的用例当场重跑一次，第二次过了这条算过，两次都红才是红。只有「xcodebuild test」这一步重跑；后面 Release / Beta 构建检查里跑的用例不重跑，红一次就是红。重跑不是白重跑：
   - 运行摘要里「先红后绿的用例」一段列出这一轮靠重跑才过的用例；最后的「偶发台账」一步把每一条追加成 issue #110 的一条评论（用例名、运行链接、触发来源、时间），并数它 7 天内上了几次台账。
   - **同一条用例 7 天内 2 次**：摘要和黄色提示里会写「必须登记」。在 `docs/flaky-quarantine.md` 登记一行，3 个工作日内修好或删掉（规则在那个文件开头）。
-  - 每周一次清理（把关人）：对照 #110 和登记表，超期的点名。
-  - 台账一步出错（连不上 GitHub、没权限）不影响红绿，摘要里会写「没记上台账」，要人工补记：在 #110 发一条评论，第一行写 `<!-- flaky:类名.方法名 -->`。
+  - 每周一次清理（把关人）：对照 #110 和登记表，超期的点名。#110 谁都能评论，数次数只认评论里的标记，清理时核对评论作者（应是 github-actions 或把关人），别人发的带标记的评论删掉。
+  - 台账一步出错（连不上 GitHub、没权限）不影响红绿，摘要里会写「没记上台账」，要人工补记：在 #110 发一条评论，第一行写 `<!-- flaky:目标名.类名.方法名 -->`（和摘要里列的名字一样，比如 `YuanhuiZhangbenUITests.S16UITests.testUndoOneLine`）。gh 卡住时每次调用最多等 40 秒就放弃，同样写「没记上」；万一整步被 3 分钟超时砍掉，摘要里哪条用例后面没有记账结果，哪条就是没记上。
   - 次数不许调到 2 以上；不许对整轮运行反复点 Re-run 直到绿（main 红了的处理见下面「main 红了」）。
   - 代价：真红的用例会跑两遍才报红（一条 9 分钟的遍历真红时多花 9 分钟）。
   - 关掉：去掉 `ios.yml` 里 `-retry-tests-on-failure -test-iterations 2` 那一行（回到一次红就是红）。本机看一份日志里有哪些先红后绿：`scripts/ci/ios-flaky.sh --list <xcodebuild.log>`；自检：`scripts/ci/ios-flaky.sh --self-test`。

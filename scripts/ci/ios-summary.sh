@@ -120,8 +120,8 @@ summary() {
     echo
     # 红的用例：最后一次结果是 failed 的
     local reds
-    reds=$(awk -F'\t' '{ id = $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; sec[id] = $5 }
-      END { for (j = 1; j <= m; j++) if (last[ids[j]] == "failed") printf "- `%s`（%.0f 秒）\n", ids[j], sec[ids[j]] }' "$tsv")
+    reds=$(awk -F'\t' '{ id = $1 "." $2 "." $3; show[id] = $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; sec[id] = $5 }
+      END { for (j = 1; j <= m; j++) if (last[ids[j]] == "failed") printf "- `%s`（%.0f 秒）\n", show[ids[j]], sec[ids[j]] }' "$tsv")
     if [ -n "$reds" ]; then
       echo "红的用例："
       echo
@@ -130,7 +130,7 @@ summary() {
     fi
     # 先红后绿：失败后当场重跑通过的（-retry-tests-on-failure）。这一轮算过，但每一条都要进偶发台账（后面「偶发台账」一步）
     local flaky
-    flaky=$(awk -F'\t' '{ id = $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; if ($4 == "failed") red[id]++ }
+    flaky=$(awk -F'\t' '{ id = $1 "." $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; if ($4 == "failed") red[id]++ }
       END { for (j = 1; j <= m; j++) if (red[ids[j]] > 0 && last[ids[j]] == "passed") printf "- `%s`（先红 %d 次）\n", ids[j], red[ids[j]] }' "$tsv")
     if [ -n "$flaky" ]; then
       echo "先红后绿的用例（第一次红，当场重跑后通过；算过，但要记偶发台账）："
@@ -230,8 +230,13 @@ EOF
   has "重跑的用例只算一条，红看最后一次，时间都算" "| 界面测试 | 2 | 1.5 | 0 | 1 |"
   has "两次都红的列为红" "- \`S16UITests.testBroken\`（30 秒）"
   hasnt "先红后绿的不列为红" "- \`S16UITests.testFlaky\`（20 秒）"
-  has "先红后绿的单独列一段" "- \`S16UITests.testFlaky\`（先红 1 次）"
+  has "先红后绿的单独列一段（名字带测试目标，和台账里的一样）" "- \`YuanhuiZhangbenUITests.S16UITests.testFlaky\`（先红 1 次）"
   hasnt "两次都红的不算先红后绿" "- \`S16UITests.testBroken\`（先红"
+  # 两个测试目标里同名的类和方法是两条用例：一条红一条绿，红的不能被当成先红后绿藏掉
+  printf "Test Case '-[First.Same testX]' failed (7.000 seconds).\nTest Case '-[Second.Same testX]' passed (1.000 seconds).\n" > "$d/two.log"
+  out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/two.log" "" "" 0 2>/dev/null)
+  has "不同目标的同名用例：红的照列" "- \`Same.testX\`（7 秒）"
+  hasnt "不同目标的同名用例：不算先红后绿" "先红后绿的用例"
   # 用例很多时（排序的输出超过管道缓冲）后面的段落不能丢
   for ((i = 0; i < 3000; i++)); do
     echo "Test Case '-[YuanhuiZhangbenUITests.S99UITests testSomethingWithARealisticLongName$i]' passed (1.000 seconds)."
