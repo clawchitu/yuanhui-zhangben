@@ -86,10 +86,11 @@ jobs:
           echo "模式：$mode"; cat "$list"
       - name: 输入指纹和账（空跑：只记录「账上有没有」，不跳过任何东西）
         # 同一份输入（ios/、contracts/、scripts/ci/、本文件、工具链）全量通过过，就不必再测第二遍（docs/ci-slim-plan.md 3.1）。
-        # IOS_DEDUP：off 不查账；dryrun 查账、只在摘要里写「转正后会跳过」；on 才真的跳过（现在没有任何步骤看 skip，改成 on 也不会少跑）。
+        # IOS_DEDUP：off 不查账；dryrun 查账、只在摘要里写「转正后会跳过」；on 才真的跳过（现在除了「记账」没有任何步骤看这一步的输出，改成 on 也不会少跑）。
         # 这一步出任何错都不影响红绿：拿不到指纹就照常跑、不记账。
         id: fp
         continue-on-error: true
+        timeout-minutes: 2   # 网络半通时 gh 会一直卡着；超时算这一步失败，照常跑、不记账
         working-directory: .
         env:
           IOS_DEDUP: dryrun
@@ -167,7 +168,9 @@ jobs:
             "$DERIVED/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app/YuanhuiZhangben.debug.dylib"
       - name: 记账（全量、前面每一步都成功时：这份输入全量通过）
         # 账就是这个产物。查账时还会用 API 核实这一轮最后的结论是 success，所以记完账之后清理失败、整轮变红，这一条不会被采信。
-        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != ''
+        # skip != 'true'：被跳过测试的那一轮自己没测过，不许记账（空跑时 skip 恒为 false，这个条件现在不起作用，先写上）。
+        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != '' && steps.fp.outputs.skip != 'true'
+        timeout-minutes: 5
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:

@@ -348,9 +348,6 @@ FAKE
   case "$sw" in off|dryrun|on) ok "工作流里的开关 IOS_DEDUP 是「${sw}」" ;; *) no "工作流里读不到 IOS_DEDUP（读到「${sw}」）" ;; esac
   grep -q "name: ${ART_PREFIX}\${{ steps.fp.outputs.fp }}" "$w" && ok "记账的产物名是 ${ART_PREFIX}<指纹>" || no "工作流里记账的产物名不对"
   grep -q "actions: read" "$w" && ok "工作流有 actions: read 权限（查账要用）" || no "工作流没有 actions: read 权限"
-  if [ "$sw" != on ]; then
-    ! grep -q "steps.fp.outputs.skip" "$w" && ok "开关不是 on：工作流里没有任何步骤看 skip（不会少跑东西）" || no "开关不是 on，工作流里却有步骤看 skip"
-  fi
   # 取一个步骤的原文：从「      - name: <开头>」到下一个「      - 」之前
   step() { awk -v n="$1" 'index($0, "      - name: " n) == 1 { on = 1; print; next } on && /^      - / { exit } on { print }' "$w"; }
   line_of() { awk -v n="$1" 'index($0, "      - name: " n) == 1 { print NR; exit }' "$w"; }
@@ -358,8 +355,14 @@ FAKE
   fps=$(step "输入指纹和账"); rec=$(step "记账")
   [ -n "$fps" ] && [ -n "$rec" ] && ok "工作流里有「输入指纹和账」「记账」两步" || no "工作流里找不到「输入指纹和账」或「记账」"
   # 什么时候往账上写：只在全量、前面每一步都成功、指纹算出来了的时候。这一行写错（比如选测也记、失败也记）将来就是漏测
-  grep -qxF "        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != ''" <<<"$rec" \
-    && ok "记账的条件：success() + 全量 + 有指纹（原文一字不差）" || no "记账一步的 if 条件变了"
+  grep -qxF "        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != '' && steps.fp.outputs.skip != 'true'" <<<"$rec" \
+    && ok "记账的条件：success() + 全量 + 有指纹 + 这一轮没被跳过（原文一字不差）" || no "记账一步的 if 条件变了"
+  # 指纹一步的输出只许「记账」一步用（if 和产物名两处）。别的步骤一旦看 skip / hit_run，就可能少跑东西：那是转正 PR 的事，到时候这里要一起改
+  [ "$(grep -c 'steps\.fp\.outputs\.' "$w")" = 2 ] && [ "$(grep -c 'steps\.fp\.outputs\.' <<<"$rec")" = 2 ] && ! grep -q 'steps\.fp\.' <<<"$(grep -v 'steps\.fp\.outputs\.' "$w")" \
+    && ok "指纹一步的输出只有「记账」一步在用（没有别的步骤看 skip / hit_run，不会少跑东西）" || no "有别的步骤用了指纹一步的输出（或记账一步里的用法变了）"
+  [ "$(tail -1 <<<"$fps")" = '            --entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"' ] \
+    && ok "指纹一步的结果写进 \$GITHUB_OUTPUT（不然永远记不上账，空跑攒不出样本）" || no "指纹一步的最后一行变了（结果没有写进 \$GITHUB_OUTPUT？）"
+  grep -qE '^        timeout-minutes: [1-5]( |$)' <<<"$fps" && grep -qE '^        timeout-minutes: [1-9]$' <<<"$rec" && ok "指纹、记账两步都有分钟级的超时（卡住不会拖到整轮超时）" || no "指纹或记账一步没有超时"
   [ "$(grep -c '^        if:' <<<"$rec")" = 1 ] && ok "记账一步只有一个 if" || no "记账一步的 if 不是正好一个"
   grep -qxF "        continue-on-error: true" <<<"$rec" && ok "记账一步出错不影响红绿" || no "记账一步没有 continue-on-error: true"
   grep -qxF "        continue-on-error: true" <<<"$fps" && ok "指纹一步出错不影响红绿" || no "指纹一步没有 continue-on-error: true"
@@ -378,10 +381,29 @@ FAKE
     && [ "$l_x" -lt "$l_rel" ] && [ "$l_rel" -lt "$l_beta" ] && [ "$l_beta" -lt "$l_rec" ] && [ "$l_rec" -lt "$l_clean" ] \
     && ok "记账排在 xcodebuild test、Release 检查、Beta 检查之后，清理之前" || no "记账一步的位置不对"
   [ -n "$l_fp" ] && [ -n "$l_gen" ] && [ "$l_fp" -lt "$l_gen" ] && ok "指纹在 xcodegen 之前算（工作区还是干净的检出）" || no "指纹一步不在 xcodegen 之前"
-  # 三道检查都没有 continue-on-error、没有被改成 always()：它们失败，success() 才会是假
-  for x in "xcodebuild test" "Release 构建检查" "Beta 构建检查"; do
-    step "$x" | grep -q "continue-on-error\|always()" && no "「${x}」一步带了 continue-on-error 或 always()" || ok "「${x}」一步失败会让记账的 success() 为假"
+  # 三道检查必须真的跑、真的能红：没有 if（不会被条件跳过）、没有 continue-on-error、没有 always()，判红绿的那条命令还在。
+  # 少了任何一样，一轮「全量」就可能没测全却 success，然后被记上账
+  for x in "xcodegen" "建本次专用模拟器" "先启动模拟器" "xcodebuild test" "Release 构建检查" "Beta 构建检查"; do
+    x=$(step "$x"); f2=$(sed -n '1s/^      - name: //p' <<<"$x")
+    [ -n "$x" ] || { no "工作流里找不到这一步"; continue; }
+    grep -q '^        if:' <<<"$x" && no "「${f2}」一步带了 if（可能被跳过）" || ok "「${f2}」一步没有 if，每轮都跑"
+    grep -q "continue-on-error\|always()" <<<"$x" && no "「${f2}」一步带了 continue-on-error 或 always()" || ok "「${f2}」一步失败会让记账的 success() 为假"
   done
+  x=$(step "xcodebuild test")
+  grep -qF 'NSUnbufferedIO=YES xcodebuild test \' <<<"$x" && grep -qxF '          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"' <<<"$x" \
+    && [ "$(tail -1 <<<"$x")" = '          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"' ] \
+    && ok "xcodebuild test 一步：跑 xcodebuild test，最后一条命令是核对 TEST SUCCEEDED" || no "xcodebuild test 一步的命令或判红绿的那一行变了"
+  # 全量时不带 -only-testing：参数只在 select 模式下加
+  grep -qxF '          if [ "${{ steps.pick.outputs.mode }}" = select ]; then' <<<"$x" && [ "$(grep -c 'only-testing' <<<"$x")" = 1 ] \
+    && ok "xcodebuild test 一步：只有选测模式才加 -only-testing" || no "xcodebuild test 一步里 -only-testing 的条件变了"
+  step "Release 构建检查" | grep -q '^          scripts/release-check.sh "\${{ steps.sim.outputs.udid }}"' && ok "Release 检查一步调 release-check.sh" || no "Release 检查一步不调 release-check.sh 了"
+  step "Beta 构建检查" | grep -q '^          scripts/release-check.sh --config Beta "\${{ steps.sim.outputs.udid }}"' && ok "Beta 检查一步调 release-check.sh --config Beta" || no "Beta 检查一步不调 release-check.sh --config Beta 了"
+  # 整个 job 没有 continue-on-error，也没有 job 级的 if
+  ! grep -q '^    continue-on-error:\|^    if:' "$w" && ok "ios-ci 这个 job 没有 job 级的 if / continue-on-error" || no "ios-ci 这个 job 带了 job 级的 if 或 continue-on-error"
+  # 「全量」这个说法只有一个来源：选测一步输出的 mode；非 PR 触发一律 FULL
+  x=$(step "选测")
+  grep -qxF '          if [ "$(head -1 "$list")" = FULL ]; then mode=full; else mode=select; fi' <<<"$x" && grep -qxF '            echo FULL > "$list"' <<<"$x" \
+    && ok "mode=full 只在选测结果是 FULL 时给出" || no "选测一步里 mode 的算法变了"
   rm -rf "$d"
   [ $fail -eq 0 ] || exit 1
 }
