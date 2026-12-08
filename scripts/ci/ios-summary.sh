@@ -89,9 +89,15 @@ summary() {
     awk -F'\t' -v ui="$UI_TARGET" -v xcode="$xcode" '
       { k = ($1 == ui) ? "界面测试" : "单元测试（" $1 "）"
         if (!(k in seen)) { seen[k] = 1; order[++n] = k }
-        if ($4 == "skipped") skip[k]++; else { ran[k]++; sec[k] += $5; all += $5 }
-        if ($4 == "failed") bad[k]++ }
+        id = $1 "." $2 "." $3
+        if (!(id in last)) { ids[++m] = id; part[id] = k }
+        last[id] = $4
+        if ($4 != "skipped") { sec[k] += $5; all += $5 } }
       END {
+        # 同一条用例出现多次（失败后重跑）：条数只算一条，红不红看最后一次，时间每次都算
+        for (j = 1; j <= m; j++) { id = ids[j]; k = part[id]
+          if (last[id] == "skipped") skip[k]++; else ran[k]++
+          if (last[id] == "failed") bad[k]++ }
         for (i = 1; i <= n; i++) { k = order[i]
           printf "| %s | %d | %.1f | %d | %d |\n", k, ran[k], sec[k] / 60, skip[k], bad[k] }
         if (xcode > 0 && xcode >= all)
@@ -103,15 +109,21 @@ summary() {
     echo "| 秒 | 用例 | 结果 |"
     echo "|---|---|---|"
     awk -F'\t' '$4 != "skipped" { printf "%s\t%s.%s\t%s\n", $5, $2, $3, $4 }' "$tsv" \
-      | sort -t$'\t' -k1,1nr | head -10 \
-      | awk -F'\t' '{ printf "| %.0f | `%s` | %s |\n", $1, $2, ($3 == "passed" ? "过" : "红") }'
+      | sort -t$'\t' -k1,1nr \
+      | awk -F'\t' 'NR <= 10 { printf "| %.0f | `%s` | %s |\n", $1, $2, ($3 == "passed" ? "过" : "红") }'
     echo
-    if awk -F'\t' '$4 == "failed" { f = 1 } END { exit !f }' "$tsv"; then
+    # 红的用例：最后一次结果是 failed 的
+    local reds
+    reds=$(awk -F'\t' '{ id = $2 "." $3; if (!(id in last)) ids[++m] = id; last[id] = $4; sec[id] = $5 }
+      END { for (j = 1; j <= m; j++) if (last[ids[j]] == "failed") printf "- `%s`（%.0f 秒）\n", ids[j], sec[ids[j]] }' "$tsv")
+    if [ -n "$reds" ]; then
       echo "红的用例："
       echo
-      awk -F'\t' '$4 == "failed" { printf "- `%s.%s`（%.0f 秒）\n", $2, $3, $5 }' "$tsv"
+      echo "$reds"
       echo
     fi
+    echo "只统计 XCTest 格式的用例（日志里的 Test Case 行）；Release / Beta 检查里跑的用例不在这份日志里，算在各自的阶段时长里。"
+    echo
   else
     echo "（日志里没有读到用例：还没跑到测试，或者编译就失败了）"
     echo
@@ -125,14 +137,14 @@ summary() {
       echo "> ⚠️ **这一轮 $tm 分钟，超过预算线 $budget 分钟**（上限 $limit 分钟，还剩 $left 分钟）。先给测试减重，不要先调高上限（docs/ci-slim-plan.md）。"
       echo "::warning title=iOS CI 超过预算线::这一轮 $tm 分钟，预算线 $budget 分钟，上限 $limit 分钟，还剩 $left 分钟" >&2
     else
-      echo "整轮 $tm 分钟；预算线 $budget 分钟（上限 $limit 分钟的 ${BUDGET_PCT}%），离上限还有 $left 分钟。"
+      echo "整轮 $tm 分钟（从「选测」一步算起，不含它之前拉代码的几秒）；预算线 $budget 分钟（上限 $limit 分钟的 ${BUDGET_PCT}%），离上限还有 $left 分钟。"
     fi
   fi
   rm -f "$tsv"
 }
 
 self_test() {
-  local d fail=0 out err
+  local d fail=0 out i
   d=$(mktemp -d -t ios-summary-test)
   # 真实日志的样子（run 47932541480 里摘的格式）；数字是编的，方便算
   cat > "$d/x.log" <<'EOF'
@@ -167,12 +179,31 @@ EOF
   has "最慢的排第一" "| 540 | \`S15UITests.testFamilyTraversalReachesEveryPage\` | 过 |"
   has "红的用例列出来" "- \`S15UITests.testBad\`（60 秒）"
   hasnt "跳过的不进最慢榜" "S27LiveUITests.testLive"
-  has "没超预算时写余量" "整轮 21 分钟；预算线 75 分钟（上限 100 分钟的 75%），离上限还有 79 分钟。"
+  has "没超预算时写余量" "整轮 21 分钟（从「选测」一步算起，不含它之前拉代码的几秒）；预算线 75 分钟（上限 100 分钟的 75%），离上限还有 79 分钟。"
   [ -s "$d/err" ] && { echo "  [错] 没超预算却打印了警告"; fail=1; } || echo "  [对] 没超预算不打印警告"
   # 上限 40 分钟 → 预算线 30 分钟；把现在拨到 31 分钟后
   out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" 全量 2860 2>"$d/err")
   grep -qF "超过预算线 30 分钟**（上限 40 分钟，还剩 9 分钟）" <<<"$out" && echo "  [对] 超预算时摘要里有警告" || { echo "  [错] 超预算时摘要里没有警告"; fail=1; }
   grep -q "^::warning " "$d/err" && echo "  [对] 超预算时打印 ::warning::" || { echo "  [错] 超预算时没有 ::warning::"; fail=1; }
+  # 同一条用例先红后绿（失败后重跑）：算一条、不算红；最后一次还是红才算红
+  cat > "$d/r.log" <<'EOF'
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testFlaky]' failed (10.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testFlaky]' passed (20.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testBroken]' failed (30.000 seconds).
+Test Case '-[YuanhuiZhangbenUITests.S16UITests testBroken]' failed (30.000 seconds).
+EOF
+  out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/r.log" "" "" 0 2>/dev/null)
+  has "重跑的用例只算一条，红看最后一次，时间都算" "| 界面测试 | 2 | 1.5 | 0 | 1 |"
+  has "两次都红的列为红" "- \`S16UITests.testBroken\`（30 秒）"
+  hasnt "先红后绿的不列为红" "- \`S16UITests.testFlaky\`"
+  # 用例很多时（排序的输出超过管道缓冲）后面的段落不能丢
+  for ((i = 0; i < 3000; i++)); do
+    echo "Test Case '-[YuanhuiZhangbenUITests.S99UITests testSomethingWithARealisticLongName$i]' passed (1.000 seconds)."
+  done > "$d/big.log"
+  echo "Test Case '-[YuanhuiZhangbenUITests.S99UITests testRed]' failed (2.000 seconds)." >> "$d/big.log"
+  out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/big.log" "$d/p.txt" 全量 2860 2>/dev/null) || { echo "  [错] 3000 条用例时脚本中途退出"; fail=1; }
+  has "3000 条用例时红的用例还在" "- \`S99UITests.testRed\`（2 秒）"
+  grep -qF "超过预算线 30 分钟" <<<"$out" && echo "  [对] 3000 条用例时超预算警告还在" || { echo "  [错] 3000 条用例时超预算警告丢了"; fail=1; }
   # 没有日志、没有时间记录也不报错（编译失败、被取消的那几轮）
   out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/none.log" "$d/none.txt" "" 0 2>/dev/null) \
     && grep -qF "没有读到用例" <<<"$out" && echo "  [对] 没有日志时照常输出" || { echo "  [错] 没有日志时出错"; fail=1; }
