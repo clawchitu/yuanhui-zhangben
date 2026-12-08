@@ -15,6 +15,7 @@
 # 兼容 macOS 自带的 bash 3.2 和 awk。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+SELF="$PWD/scripts/ci/$(basename "$0")"   # 自检要再调自己；$0 可能是相对路径，cd 之后就不对了
 WORKFLOW=.github/workflows/ios.yml   # 自检时用 IOS_WORKFLOW 换成假的
 UI_TARGET=YuanhuiZhangbenUITests
 BUDGET_PCT=75
@@ -138,7 +139,7 @@ summary() {
   if [ $total -gt 0 ]; then
     local tm=$((total / 60)) left
     left=$((limit - tm))
-    if [ $tm -gt $budget ]; then
+    if [ $total -gt $((budget * 60)) ]; then   # 按秒判断：超过预算线一秒也算超（分钟数是向下取整的，只用来显示）
       echo "> ⚠️ **这一轮 $tm 分钟，超过预算线 $budget 分钟**（上限 $limit 分钟，还剩 $left 分钟）。先给测试减重，不要先调高上限（docs/ci-slim-plan.md）。"
       echo "::warning title=iOS CI 超过预算线::这一轮 $tm 分钟，预算线 $budget 分钟，上限 $limit 分钟，还剩 $left 分钟" >&2
     else
@@ -162,7 +163,7 @@ self_test() {
     local loc
     for loc in C en_US.UTF-8; do
       echo "度量脚本自检（LC_ALL=${loc}）："
-      IOS_SUMMARY_SELF_TEST_INNER=1 LC_ALL=$loc "$BASH" "$0" --self-test || fail=1
+      IOS_SUMMARY_SELF_TEST_INNER=1 LC_ALL=$loc "$BASH" "$SELF" --self-test || fail=1
     done
     [ $fail -eq 0 ] && echo "自检通过" || { echo "自检有错"; exit 1; }
     return 0
@@ -232,13 +233,16 @@ EOF
   # 预算线的边界：正好等于预算线不算超，多一分钟才算（上限 40 → 预算线 30 分钟；阶段从 1000 秒开始）
   out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" "" 2800 2>/dev/null)
   hasnt "整轮正好 30 分钟不警告" "超过预算线"
+  out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" "" 2801 2>"$d/err")
+  grep -qF "这一轮 30 分钟，超过预算线 30 分钟" <<<"$out" && echo "  [对] 超过预算线 1 秒，摘要里警告" || { echo "  [错] 超过预算线 1 秒，摘要里没警告"; fail=1; }
+  grep -q "^::warning " "$d/err" && echo "  [对] 超过预算线 1 秒，打印 ::warning::" || { echo "  [错] 超过预算线 1 秒，没有 ::warning::"; fail=1; }
   out=$(IOS_WORKFLOW="$d/w40.yml" summary "$d/x.log" "$d/p.txt" "" 2860 2>/dev/null)
   grep -qF "这一轮 31 分钟，超过预算线 30 分钟" <<<"$out" && echo "  [对] 整轮 31 分钟警告" || { echo "  [错] 整轮 31 分钟没警告"; fail=1; }
   # 走真的入口（带 set -euo pipefail，和工作流里一样），不只是在命令替换里调函数
-  out=$(IOS_WORKFLOW="$d/w100.yml" "$BASH" "$0" --log "$d/x.log" --phases "$d/p.txt" --mode full --now 2260 2>/dev/null) \
+  out=$(IOS_WORKFLOW="$d/w100.yml" "$BASH" "$SELF" --log "$d/x.log" --phases "$d/p.txt" --mode full --now 2260 2>/dev/null) \
     && grep -qxF "| **合计** | **21.0** |" <<<"$out" && grep -qxF "### 这一轮时间花在哪（全量）" <<<"$out" \
     && echo "  [对] 真的入口退出 0，输出完整" || { echo "  [错] 真的入口出错或输出不完整"; fail=1; }
-  out=$("$BASH" "$0" --log "$d/none.log" --phases /dev/null --mode "" 2>/dev/null) && grep -qF "没有读到用例" <<<"$out" \
+  out=$("$BASH" "$SELF" --log "$d/none.log" --phases /dev/null --mode "" 2>/dev/null) && grep -qF "没有读到用例" <<<"$out" \
     && echo "  [对] 真的入口在没有日志、没有时间记录、模式为空时退出 0" || { echo "  [错] 真的入口在没有日志时出错"; fail=1; }
   # 没有日志、没有时间记录也不报错（编译失败、被取消的那几轮）
   out=$(IOS_WORKFLOW="$d/w100.yml" summary "$d/none.log" "$d/none.txt" "" 0 2>/dev/null) \
@@ -246,9 +250,10 @@ EOF
   # 记时间：正常写一行；写不进去、PHASES 没定义都不报错（bash -e 下也不会让所在的步骤失败）
   ( set -e; PHASES="$d/m.txt"; mark "甲"; mark "乙" ) && [ "$(cut -f1 "$d/m.txt" | tr '\n' ' ')" = "甲 乙 " ] \
     && grep -qE "^甲	[0-9]+$" "$d/m.txt" && echo "  [对] --mark 追加一行「阶段名<TAB>时间」" || { echo "  [错] --mark 没有写对"; fail=1; }
-  ( set -e; PHASES=/dev/null/phase; mark "甲" ) 2>/dev/null && echo "  [对] --mark 写不进去时退出 0" || { echo "  [错] --mark 写不进去时报错了"; fail=1; }
-  ( set -eu; unset PHASES; mark "甲" ) 2>/dev/null && echo "  [对] --mark 在 PHASES 没定义时退出 0" || { echo "  [错] --mark 在 PHASES 没定义时报错了"; fail=1; }
-  mkdir "$d/dir"; ( set -e; PHASES="$d/dir"; mark "甲" ) 2>/dev/null && echo "  [对] --mark 在 PHASES 是目录时退出 0" || { echo "  [错] --mark 在 PHASES 是目录时报错了"; fail=1; }
+  # 下面三条走真的入口看退出码（写成 ( set -e; mark … ) && … 不行：&& 左边 bash 不执行 -e，钉不住）
+  PHASES=/dev/null/phase "$BASH" "$SELF" --mark "甲" 2>/dev/null && echo "  [对] --mark 写不进去时退出 0" || { echo "  [错] --mark 写不进去时报错了"; fail=1; }
+  env -u PHASES "$BASH" "$SELF" --mark "甲" 2>/dev/null && echo "  [对] --mark 在 PHASES 没定义时退出 0" || { echo "  [错] --mark 在 PHASES 没定义时报错了"; fail=1; }
+  mkdir "$d/dir"; PHASES="$d/dir" "$BASH" "$SELF" --mark "甲" 2>/dev/null && echo "  [对] --mark 在 PHASES 是目录时退出 0" || { echo "  [错] --mark 在 PHASES 是目录时报错了"; fail=1; }
   # 工作流里记时间只许用 --mark，并且每一处都带 || true（脚本本身缺了、没有执行权限也不拦原有步骤）
   local w=".github/workflows/ios.yml" nm
   nm=$(grep -c 'ios-summary\.sh --mark ' "$w" || true)
