@@ -5,6 +5,7 @@ name: ios
 #       规则在 scripts/ci/ios-test-map.txt，选测脚本 scripts/ci/ios-select-tests.sh。
 #   push 到 main、每晚北京时间 03:00（schedule）、手动触发（workflow_dispatch）：全量。
 #       main 上同一时间只跑一轮，正在跑的跑完，排队的只留最新一个。main 最新一轮完成的全量是红的，scripts/merge-pr.sh 拒绝合并。
+# 每轮开头算「输入指纹」，全量通过后记账（运行产物 ios-full-pass-<指纹>）；现在是空跑，只记录不跳过（见「输入指纹和账」一步）。
 # 只在 ios/、contracts/（ShopCore 的测试读契约和向量）、选测规则或本工作流改动时触发（偏差说明见 docs/process-deviations.md）。
 # PR 上没触发时 scripts/merge-pr.sh 把它当作「不需要」，不会卡合并。
 on:
@@ -26,6 +27,7 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: read
+  actions: read   # 查「全量通过的账」：按名字找运行产物、核实产出它的那轮运行（scripts/ci/ios-fingerprint.sh）
 concurrency:
   # PR 按分支各排各的，新推送取消旧的。
   # main 上的全量（push / 夜间）共用一组：同一时间只跑一轮；正在跑的那轮跑完，排队的只留最新一个（更早排队的被取消）。
@@ -65,6 +67,7 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             scripts/ci/ios-select-tests.sh --self-test
             scripts/ci/ios-summary.sh --self-test
+            scripts/ci/ios-fingerprint.sh --self-test
             # 联调脚本的保护测试（替身 initdb / pg_ctl，不起真库、不碰模拟器）：不停、不删外部的 PGDATA 目录
             bash ios/scripts/test/redeem-live.test.sh
             bash ios/scripts/test/reprice-live.test.sh
@@ -81,6 +84,19 @@ jobs:
             [ $mode = select ] && { echo '```'; cat "$list"; echo '```'; }
           } >> "$GITHUB_STEP_SUMMARY"
           echo "模式：$mode"; cat "$list"
+      - name: 输入指纹和账（空跑：只记录「账上有没有」，不跳过任何东西）
+        # 同一份输入（ios/、contracts/、scripts/ci/、本文件、工具链）全量通过过，就不必再测第二遍（docs/ci-slim-plan.md 3.1）。
+        # IOS_DEDUP：off 不查账；dryrun 查账、只在摘要里写「转正后会跳过」；on 才真的跳过（现在没有任何步骤看 skip，改成 on 也不会少跑）。
+        # 这一步出任何错都不影响红绿：拿不到指纹就照常跑、不记账。
+        id: fp
+        continue-on-error: true
+        working-directory: .
+        env:
+          IOS_DEDUP: dryrun
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/ci/ios-fingerprint.sh --check --event "${{ github.event_name }}" --ref "${{ github.ref }}" --switch "$IOS_DEDUP" \
+            --entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
       - name: xcodegen
         run: xcodegen generate
       - name: 建本次专用模拟器
@@ -147,6 +163,17 @@ jobs:
           ../scripts/ci/ios-summary.sh --mark 'Beta 构建检查' || true
           scripts/release-check.sh --config Beta "${{ steps.sim.outputs.udid }}" "$RUNNER_TEMP/yuanhui-dd-beta-${{ github.run_id }}" \
             "$DERIVED/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app/YuanhuiZhangben.debug.dylib"
+      - name: 记账（全量、前面每一步都成功时：这份输入全量通过）
+        # 账就是这个产物。查账时还会用 API 核实这一轮最后的结论是 success，所以记完账之后清理失败、整轮变红，这一条不会被采信。
+        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-full-pass-${{ steps.fp.outputs.fp }}
+          path: ${{ runner.temp }}/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
       - name: 清理自己建的模拟器
         if: always()
         run: |

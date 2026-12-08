@@ -329,6 +329,11 @@ unset A S K
 | 手动 `gh workflow run ios.yml --ref <分支>` | 全量 | 86–89 分钟（12/8 实测） |
 
 - **时间花在哪**：每轮运行的摘要（Actions 里这轮 run 的 Summary 页）最后有一段「这一轮时间花在哪」：各阶段耗时、单元测试和界面测试各多少条多少分钟、最慢的 10 条用例、离上限还有多少。上限是 `ios.yml` 里的 `timeout-minutes`（现在 100 分钟），预算线是它的 75%；整轮超过预算线时摘要里有警告，run 页面上也有一条黄色提示。**超了先给测试减重，不要先调高上限。** 脚本 `scripts/ci/ios-summary.sh`（`--self-test` 自检）；这一步只加输出，自己出错不影响红绿。瘦身的整体方案和每一步的实测效果见 `docs/ci-slim-plan.md`。
+- **输入指纹和账（12/8 起，现在是空跑）**：每轮开头算一个「输入指纹」= `ios/`、`contracts/`、`scripts/ci/` 的 git 树哈希 + `ios.yml` 的内容哈希 + 工具链（Xcode 版本、装着的 iOS 模拟器运行时、macOS 版本）。一轮全量每一步都成功后，把指纹原文和文件清单作为运行产物 `ios-full-pass-<指纹>` 传上去（保留 30 天），这就是「账」。下一轮开头按指纹查账，并用 API 核实产出那个产物的运行确实是本仓库 ios 工作流的一次 success。
+  - **现在是空跑**（`ios.yml` 里 `IOS_DEDUP: dryrun`）：只在摘要里写「账上有，转正后这一轮会跳过」或「账上没有」，测试照常全跑。日志里有一行固定格式的 `去重记录：switch=… event=… fp=… hit=… skip=…`，对账用：凡是 `hit` 不是 `none` 的运行，实际结果必须是绿。
+  - 转正（`on`）后的规则：PR 和 push 到 main 查账，账上有就不建模拟器、不跑 xcodebuild，直接成功，摘要里带被引用的 run 链接；夜间和手动触发永远照跑。转正是单独一个 PR。
+  - 关掉：把 `IOS_DEDUP` 改成 `off`（不查账，照常跑）。
+  - 本机看指纹：`scripts/ci/ios-fingerprint.sh --print`；查账：`scripts/ci/ios-fingerprint.sh --lookup <指纹>`；自检：`scripts/ci/ios-fingerprint.sh --self-test`（假仓库 + 假 gh，不连 GitHub）。
 - **选测规则**：`scripts/ci/ios-test-map.txt`（冒烟集、全量路径、路径 → UI 测试，文件开头写了格式和匹配规则）。选测脚本 `scripts/ci/ios-select-tests.sh`；改完映射跑 `scripts/ci/ios-select-tests.sh --self-test`，想看某个分支会选什么：`git diff --name-only origin/main...<分支> | scripts/ci/ios-select-tests.sh --files -`。映射里的测试名找不到（改名、删了）时脚本直接失败，不会静默少跑。CI 还会核对选中的每个 UI 测试在日志里确实「passed」。
 - **加新页面 / 新目录**：在映射里补一条 `ui` 规则，否则这个目录的改动一律按全量跑。新写的 UI 测试类改动时自动跑自己，不用登记。一个目录里的类型被别的目录用到（比如进货页用卖出目录的 `SellFixture`、`CameraStrip`），它的规则要包含用它的目录的测试；`--self-test` 的「跨目录引用核对」会按顶层类型名 grep 检查（App 的页面、扫码层、网络层，ShopCore 的各模块），缺了就报错。扫码层 `ios/App/Scanner/` 大家都用，一律全量。
 - **main 红了**：`merge-pr.sh` 查 ios 工作流在 main 上最近一轮跑完的全量（push / schedule / workflow_dispatch，不算被取消的），不是 success 就拒绝合并所有 PR（改名 / 移动的文件新旧路径都算进选测和 `ios_needed`）。先看那轮 run 哪条测试红：
