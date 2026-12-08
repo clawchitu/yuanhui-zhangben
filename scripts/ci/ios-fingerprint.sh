@@ -378,6 +378,8 @@ FAKE
   [ -z "$(csf)" ] && ok "只改 docs/ → 没有改动（不在清单范围里）" || no "只改 docs 得到「$(csf)」"; back
   echo 中 > "$g/ios/App/中文 名.swift"; gitc add -A; gitc commit -qm x
   [ "$(csf)" = "ios/App/中文 名.swift " ] && ok "中文和带空格的路径原样报出" || no "中文路径得到「$(csf)」"; back
+  printf t > "$g/ios/App/$(printf 'a\tb').swift"; gitc add -A; gitc commit -qm x
+  [ "$(csf)" = '"ios/App/a\tb.swift" ' ] && ok "路径里有制表符：按 git 的引号转义写法原样报出（选测脚本见到带引号的路径一律全量）" || no "带制表符的路径得到「$(csf)」"; back
   ( cd "$g" && changed_since "$cs/none.txt" >/dev/null 2>&1 ) && no "清单不存在时没有报错" || ok "清单不存在 → 报错（调用方据此退回全量）"
   : > "$cs/empty.txt"; ( cd "$g" && changed_since "$cs/empty.txt" >/dev/null 2>&1 ) && no "清单是空的时没有报错" || ok "清单是空的 → 报错"
   [ ! -e "$cs/m.txt.now" ] && ok "不留临时文件" || no "留下了临时文件"

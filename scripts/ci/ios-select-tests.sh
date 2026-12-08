@@ -73,6 +73,8 @@ select_tests() {
   all_rules=$(rules)
   while IFS= read -r f; do
     [ -z "$f" ] && continue
+    # 路径里有制表符、换行、引号、反斜杠时 git 会给整行加引号并转义（"ios/a\tb.swift"），下面的规则匹配不上；不猜，直接全量
+    case "$f" in \"*) say "${f} 是 git 加了引号转义的路径，没法可靠匹配规则 → 全量"; full=1; continue ;; esac
     case "$f" in ios/*|contracts/*|scripts/ci/*|.github/workflows/ios.yml) ;; *) continue ;; esac
     matched=0
     is_none=0
@@ -271,6 +273,8 @@ self_test() {
   got=$(git -C "$g" -c core.quotepath=off diff --name-only --no-renames HEAD~1...HEAD | select_tests 2>/dev/null)
   rm -rf "$g"
   [ "$got" = FULL ] && echo "  [对] 把 Route.swift 挪出 Navigation → 全量" || { echo "  [错] 把 Route.swift 挪出 Navigation：得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
+  check "git 加了引号转义的路径（文件名里有制表符）→ 全量" FULL '"ios/App/Features/Expiry/a\tb.swift"'
+  check "引号转义的路径在选测范围外也全量（不猜它是什么）" FULL '"docs/a\tb.md"' ios/App/Features/Expiry/ExpiryView.swift
   # ---- 增量基线（假的 ios-fingerprint.sh：FAKE_BASE 是 --baseline 的回答，FAKE_CHANGED 是 --changed-since 的回答）----
   local d; d=$(mktemp -d -t ios-select-inc)
   cat > "$d/fp.sh" <<'FAKE'
@@ -298,7 +302,7 @@ FAKE
       NOTFULL) [ "$got" != FULL ] && [ -n "$got" ] ;;
       -*) [ "$got" != FULL ] && ! grep -qxF "${want#-}" <<<"$got" ;;
       *) grep -qxF "$want" <<<"$got" ;;
-    esac && echo "  [对] $desc" || { echo "  [错] $desc：期望 $want，得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
+    esac && echo "  [对] $desc" || { echo "  [错] ${desc}：期望 ${want}，得到 $(tr '\n' ' ' <<<"$got")"; fail=1; }
   }
   local page=ios/App/Features/Expiry/ExpiryView.swift pub=ios/ShopCore/Sources/ShopCore/SyncClient/SyncEngine.swift
   export FAKE_BASE="HIT 77 https://x/runs/77" FAKE_CHANGED="$page"$'\n'
@@ -317,6 +321,8 @@ FAKE
   inc "全量通过后加了没登记的目录 → 全量" FULL br "$pub"
   FAKE_CHANGED=""
   inc "相对基线什么都没改 → 单元测试 + 冒烟" "$UI_TARGET/S20UITests/testUndoOneLine" br "$pub"
+  FAKE_CHANGED='"ios/App/Features/Expiry/a\tb.swift"'$'\n'
+  inc "相对基线改的文件路径带引号转义 → 全量" FULL br "$pub"
   FAKE_CHANGED="docs/x.md"$'\n'".github/workflows/ios.yml"$'\n'
   inc "相对基线只改了 CI 自己 → 不全量（和现有规则一样）" NOTFULL br "$pub"
   FAKE_CHANGED="$page"$'\n'
@@ -348,6 +354,9 @@ FAKE
     && grep -qxF '            scripts/ci/ios-select-tests.sh --base "$BASE" --head "$HEAD" ${inc[@]+"${inc[@]}"} > "$list"' "$w" \
     && [ "$(grep -c 'ios-select-tests.sh --base' "$w")" = 1 ] \
     && echo "  [对] 工作流只在开关是 on 时把增量基线的参数传给选测脚本" || { echo "  [错] 工作流里调选测脚本的写法变了"; fail=1; }
+  # 这一步现在会连 GitHub（找基线）：要有分钟级的超时，卡住时红在这里，而不是占着机器到整轮上限
+  awk '/^      - name: 选测（/ { on = 1; next } on && /^      - name: / { exit } on' "$w" | grep -qxF '        timeout-minutes: 10' \
+    && echo "  [对] 工作流里「选测」一步有 10 分钟超时" || { echo "  [错] 工作流里「选测」一步没有超时"; fail=1; }
   [ $fail -eq 0 ] || exit 1
 }
 

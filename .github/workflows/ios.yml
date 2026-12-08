@@ -52,6 +52,8 @@ jobs:
       - name: 选测（PR 按改动路径选；其他触发一律全量）
         id: pick
         working-directory: .
+        # 自检加选测平时不到 1 分钟；找增量基线要连 GitHub，卡住时让这一步在 10 分钟红掉（红 = 没测，不会少跑）
+        timeout-minutes: 10
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
