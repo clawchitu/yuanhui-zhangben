@@ -201,7 +201,7 @@ check() {
     say "账上没有：${why}。这一轮照常跑。"
   elif ! consults "$event" "$ref"; then
     say "账上有：同一份输入已由 [run $hit]($url) 全量通过。这类触发（${event}）永远不跳过，照常跑。"
-  elif [ "$sw" = on ] && [ "$event" = push ] && ! why=$(main_green); then
+  elif [ "$event" = push ] && ! why=$(main_green); then   # on 和 dryrun 都看：空跑的摘要要如实预言转正后跳不跳
     say "账上有：同一份输入已由 [run $hit]($url) 全量通过。但${why}：**不跳过，这一轮照常跑**（main 是红的时候，要一轮真跑的全量才算修绿）。"
   elif [ "$sw" = on ]; then
     skip=true
@@ -487,6 +487,8 @@ FAKE
   want "on + push main + 账上有 + main 最近一轮（夜间）是红的 → 不跳过" push refs/heads/main on false 11
   grep -qF "main 上最近一轮跑完的全量不是绿的（failure）：**不跳过，这一轮照常跑**" "$d/sum.md" && ok "main 是红的时候摘要写明为什么不跳过" || no "main 是红的时候摘要没写原因"
   grep -q "^去重记录：switch=on event=push fp=[0-9a-f]\{32\} hit=11 skip=false$" "$d/chk.err" && ok "main 是红的时候去重记录是 hit=11 skip=false" || no "main 是红的时候去重记录不对"
+  want "dryrun + push main + 账上有 + main 是红的 → 不跳过，摘要也不说「转正后会跳过」" push refs/heads/main dryrun false 11
+  grep -qF "**不跳过，这一轮照常跑**" "$d/sum.md" && ! grep -qF "转正后这一轮会跳过" "$d/sum.md" && ok "空跑时 main 是红的：摘要如实写转正后也不跳过" || no "空跑时 main 是红的，摘要还写「转正后会跳过」"
   : > "$FAKE_LOG"; want "on + PR + 账上有 + main 是红的 → 照样跳过（PR 上的运行不解 main 的红锁）" pull_request refs/pull/9/merge on true 11
   ! grep -q 'branch=main' "$FAKE_LOG" && ok "PR 上的运行不查 main" || no "PR 上的运行也查了 main"
   mruns "$(mr schedule completed '"failure"' 1 2026-12-08T02:00:00Z)" "$(mr push completed '"success"' 1 2026-12-08T03:00:00Z)"
@@ -497,6 +499,8 @@ FAKE
   want "红的后面只有被取消的和正在跑的（这一轮自己）→ 还是看那轮红的，不跳过" push refs/heads/main on false 11
   mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr push in_progress null 1 2026-12-08T04:00:00Z)"
   want "绿的后面只有正在跑的（这一轮自己）→ 跳过" push refs/heads/main on true 11
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr schedule completed '"cancelled"' 2 2026-12-08T02:00:00Z)" "$(mr push in_progress null 1 2026-12-08T04:00:00Z)"
+  want "绿之后有一轮点过 Re-run 又被取消的（按红算，和红锁一样）→ 不跳过" push refs/heads/main on false 11
   mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr schedule in_progress null 2 2026-12-08T02:00:00Z)"
   want "main 最近一轮在重跑（点过 Re-run）→ 不跳过" push refs/heads/main on false 11
   mruns "$(mr pull_request completed '"success"' 1 2026-12-08T05:00:00Z)"
@@ -509,9 +513,16 @@ FAKE
   local sel
   for sel in '[.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")' '| select(.conclusion != "skipped")' \
              '| select(.conclusion != "cancelled" or .run_attempt > 1)' '| select(.status == "completed" or .run_attempt > 1)]'; do
-    [ "$(grep -cF -- "$sel" "$SELF")" -ge 1 ] && [ "$(grep -cF -- "$sel" scripts/merge-pr.sh)" = 1 ] || { no "挑 main 上哪一轮的条件和 scripts/merge-pr.sh 不一样了：${sel}"; sel=""; break; }
+    # 只在 main_green 的函数体里数（自检自己的这几行也含同样的字符串，不能在整个文件里数）
+    [ "$(sed -n '/^main_green() {$/,/^}$/p' "$SELF" | grep -cF -- "$sel")" = 1 ] && [ "$(grep -cF -- "$sel" scripts/merge-pr.sh)" = 1 ] || { no "挑 main 上哪一轮的条件和 scripts/merge-pr.sh 不一样了：${sel}"; sel=""; break; }
   done
   [ -n "$sel" ] && ok "挑 main 上哪一轮全量：和 scripts/merge-pr.sh 的红锁是同一组筛选条件"
+  # 整段筛选（从 [.workflow_runs[] 到 sort_by … | last）两边逐行一样：多加、少一条、换个顺序都算不一样
+  jqpart() { awk 'index($0, "[.workflow_runs[]") { on = 1 } on { sub(/^[[:space:]]*(--jq[[:space:]]*\047)?/, ""); print } on && index($0, "| sort_by(.created_at) | last") { exit }'; }
+  local mine theirs
+  mine=$(sed -n '/^main_green() {$/,/^}$/p' "$SELF" | jqpart); theirs=$(jqpart < scripts/merge-pr.sh)
+  [ -n "$mine" ] && [ "$mine" = "$theirs" ] && [ "$(wc -l <<<"$mine" | tr -d ' ')" = 5 ] \
+    && ok "挑 main 上哪一轮全量：整段筛选和 scripts/merge-pr.sh 逐行一样（5 行）" || no "挑 main 上哪一轮全量：整段筛选和 scripts/merge-pr.sh 不一样了"
   want "on + 夜间 + 账上有 → 不跳过" schedule refs/heads/main on false 11
   want "on + 手动触发 + 账上有 → 不跳过" workflow_dispatch refs/heads/main on false 11
   want "on + push 到别的分支 + 账上有 → 不跳过" push refs/heads/other on false 11
@@ -594,11 +605,17 @@ FAKE
     # 取 run: | 后面的脚本，去掉 10 格缩进；脚本里不许有 ${{ }}（值都经环境变量传）
     awk 'on && /^      - / { exit } on { sub(/^          /, ""); print } /^        run: \|$/ { on = 1 }' <<<"$x" | sed 's/\${{ steps\.pick\.outputs\.mode }}/full/' > "$rs/run.sh"
     [ -s "$rs/run.sh" ] && ! grep -qF '${{' "$rs/run.sh" || { no "「${f2}」一步的脚本取不出来，或里面还有没处理的 \${{ }}"; continue; }
-    echo "上一轮留下的日志" > "$rs/xcodebuild.log"
+    # 被跳过的那一轮：上一轮留下的日志换成一个命名管道，另起一个进程往里写；谁打开它读，写的那头就会走下去、留下记号。
+    # 这样不管脚本怎么读（cat、grep、重定向，带不带 || true），只要读了就看得出来
+    skiplog() { rm -f "$rs/xcodebuild.log" "$rs/opened"; mkfifo "$rs/xcodebuild.log"; ( echo "上一轮留下的日志" > "$rs/xcodebuild.log" && : > "$rs/opened" ) >/dev/null 2>&1 & echo $!; }   # 后台进程不许占着 $( ) 的输出，不然取 pid 会一直等
     runit() { ( cd "$rs" && rm -f called sum.md && DEDUP_SKIP="$1" RUNNER_TEMP="$rs" GITHUB_STEP_SUMMARY="$rs/sum.md" PHASES="$rs/phases.txt" FLAKY_ISSUE=1 RUN_URL=u WHERE=w "$BASH" -e run.sh > out.txt 2>&1 ); }
+    local wpid; wpid=$(skiplog)
     rc=0; runit true || rc=$?
-    [ $rc -eq 0 ] && [ ! -e "$rs/called" ] && grep -qF "这一轮没有跑测试" "$rs/sum.md" 2>/dev/null \
-      && ok "「${f2}」一步真跑一遍：被跳过时退出 0、不调脚本（不读上一轮留下的日志）、摘要里写一句说明" || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
+    sleep 1; kill "$wpid" 2>/dev/null || true   # 它是 $( ) 里起的，不是本进程的子进程，不能 wait
+    [ $rc -eq 0 ] && [ ! -e "$rs/called" ] && [ ! -e "$rs/opened" ] && grep -qF "这一轮没有跑测试" "$rs/sum.md" 2>/dev/null \
+      && ok "「${f2}」一步真跑一遍：被跳过时退出 0、不调脚本、不打开上一轮留下的日志、摘要里写一句说明" \
+      || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，$([ -e "$rs/opened" ] && echo 读了上一轮的日志 || echo 没读日志)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
+    rm -f "$rs/xcodebuild.log"; echo "上一轮留下的日志" > "$rs/xcodebuild.log"
     for called in false ""; do
       rc=0; runit "$called" || rc=$?
       [ $rc -eq 0 ] && [ "$(wc -l < "$rs/called" 2>/dev/null | tr -d ' ')" = 1 ] && grep -qF "假脚本的输出" "$rs/sum.md" 2>/dev/null \
