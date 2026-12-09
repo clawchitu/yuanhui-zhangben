@@ -42,4 +42,14 @@ final class S30Tests: XCTestCase {
         XCTAssertNil(info["NSPhotoLibraryUsageDescription"], "从相册选用系统 PhotosPicker，不要相册权限")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "元辉账本", "和 App 备案的名称逐字一致")
     }
+
+    /// 提审的是 App Store Connect 里的「1.0」版本：构建的版本号对不上，ASC 不让选这个构建（docs/appstore/submission.md 清单第 7 步）。
+    /// build 号（CFBundleVersion）在 archive 时按北京时间 MMDDHHmm 覆盖，这里只要求是纯数字。
+    func testMarketingVersionMatchesStoreVersion() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["CFBundleShortVersionString"] as? String, "1.0")
+        let build = try XCTUnwrap(info["CFBundleVersion"] as? String)
+        XCTAssertFalse(build.isEmpty)
+        XCTAssertTrue(build.allSatisfy(\.isASCII) && build.allSatisfy(\.isNumber), "build 号要纯数字：\(build)")
+    }
 }
