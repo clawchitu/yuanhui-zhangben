@@ -7,10 +7,11 @@
 # 输出：00-login … 09-settings.png（设备原始分辨率）和同名 .tree.txt（界面树，核对用）；02-sell 另出一张 02-sell-cam.png：
 #   模拟器没有相机，取景框是黑的，用 store-shots-camfill.py 把黑框换成「对着一张条码」的合成画面（码是审核条码页上的矿泉水）。
 # TEST=testReviewWalkthrough 时改跑审核走查（按 docs/appstore/submission.md 的 Review Notes 走一遍，截图 w01…w10）。
-# 口令随机生成，只在环境变量里，不写文件、不打印。结束时停服务端、删临时库。只关、只动传进来的这台模拟器。
+# 口令随机生成，只在环境变量里（数据库口令建库时在 0700 临时目录里短暂落一次盘、用完即删），不打印。结束时停服务端、删临时库。只关、只动传进来的这台模拟器。
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
 udid="${1:?需要模拟器 UDID}"; out="${2:?需要输出目录}"
+mkdir -p "${out}"; out=$(cd "${out}" && pwd)   # 下面会 cd 到 server/，相对路径要先转成绝对路径
 DD="${DD:-/tmp/yh-shots-dd}"
 TEST="${TEST:-testStoreShots}"
 PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@16/bin}"
@@ -42,6 +43,7 @@ log "演示小店：$(printf '%s\n' "${pw}" | node scripts/create-demo-store.ts 
 DEMO_LOGIN_ENABLED=1 PORT=${port} HOST=127.0.0.1 node src/server.ts > "${work}/server.log" 2>&1 &
 spid=$!
 for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null && break; sleep 0.2; done
+curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null || { log "服务端没起来（端口 ${port} 被占？）"; tail -20 "${work}/server.log"; exit 1; }
 log "配置：$(curl -s "http://127.0.0.1:${port}/v1/config")"
 
 xcrun simctl boot "${udid}" 2>/dev/null || true
@@ -65,7 +67,7 @@ set +e
 set -e
 grep -q "passed" "${work}/result" || { log "用例没通过"; exit 1; }
 [[ "${TEST}" == testStoreShots ]] || exit 0
-n=$(ls "${out}"/*.png 2>/dev/null | wc -l | tr -d ' ')
+n=$(find "${out}" -maxdepth 1 -name "*.png" | wc -l | tr -d ' ')
 log "截了 ${n} 张（应为 10）"
 [[ "${n}" == 10 ]] || exit 1
 # 要 Pillow（pip3 install --user pillow）

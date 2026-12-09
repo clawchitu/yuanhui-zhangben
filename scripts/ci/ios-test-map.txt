@@ -122,6 +122,8 @@ ui ios/UITests/S23aUITests.swift   S23aHeldUITests
 # 联调测试（没有 YH_LIVE_BASE 就跳过）、Release 检查测试（只在 release-check.sh 里跑）：Debug 选测里选了也是跳过
 none ios/UITests/*LiveUITests.swift
 none ios/UITests/ReleaseBuildUITests.swift
+# 商店截图和审核走查（没有 YH_SHOTS_BASE 就跳过，只在 ios/scripts/store-shots.sh 里跑）
+none ios/UITests/StoreShotsUITests.swift
 none ios/App/Gallery/*
 none ios/App/Resources/*
 none ios/AppTests/*
