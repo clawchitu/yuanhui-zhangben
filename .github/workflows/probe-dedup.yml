@@ -1,0 +1,58 @@
+name: probe-dedup
+# 探针，不合并：核实 ios.yml 里跳过条件在真的 GitHub Actions 上怎么求值（PR #114 评审第 1 轮）。
+on:
+  pull_request:
+    paths: [".github/workflows/probe-dedup.yml"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: 指纹一步写了 skip=true 之后失败
+            script: 'echo "skip=true" >> "$GITHUB_OUTPUT"; exit 1'
+            want_gated: success
+            want_env: "false"
+          - case: 指纹一步成功、skip=true
+            script: 'echo "skip=true" >> "$GITHUB_OUTPUT"'
+            want_gated: skipped
+            want_env: "true"
+          - case: 指纹一步成功、skip=false
+            script: 'echo "skip=false" >> "$GITHUB_OUTPUT"'
+            want_gated: success
+            want_env: "false"
+          - case: 指纹一步成功、没有输出
+            script: 'true'
+            want_gated: success
+            want_env: "false"
+          - case: 指纹一步失败、没有输出
+            script: 'exit 1'
+            want_gated: success
+            want_env: "false"
+          - case: 指纹一步写了 skip=true 之后超时
+            script: 'echo "skip=true" >> "$GITHUB_OUTPUT"; sleep 200'
+            want_gated: success
+            want_env: "false"
+    steps:
+      - name: 指纹（替身）
+        id: fp
+        continue-on-error: true
+        timeout-minutes: 1
+        run: ${{ matrix.script }}
+      - name: 被跳过条件管着的一步（和 ios.yml 七步同一个 if）
+        id: gated
+        if: ${{ !(steps.fp.outcome == 'success' && steps.fp.outputs.skip == 'true') }}
+        run: echo "跑了"
+      - name: 核对
+        if: always()
+        env:
+          DEDUP_SKIP: ${{ steps.fp.outcome == 'success' && steps.fp.outputs.skip == 'true' }}
+          GATED: ${{ steps.gated.outcome }}
+          FP_OUTCOME: ${{ steps.fp.outcome }}
+          FP_SKIP: ${{ steps.fp.outputs.skip }}
+        run: |
+          echo "探针记录：case=${{ matrix.case }} fp.outcome=$FP_OUTCOME fp.outputs.skip=[$FP_SKIP] gated=$GATED DEDUP_SKIP=$DEDUP_SKIP"
+          [ "$GATED" = "${{ matrix.want_gated }}" ] && [ "$DEDUP_SKIP" = "${{ matrix.want_env }}" ]
