@@ -40,6 +40,8 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIUserInterfaceStyle: Light
         INFOPLIST_KEY_NSCameraUsageDescription: 扫商品条码、扫登录码、给商品拍照要用相机
+        # 只用系统 HTTPS，不含自带加密（S30、plan-v2 §10「加密出口合规」）：提审时不再问出口合规
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
   YuanhuiZhangbenTests:

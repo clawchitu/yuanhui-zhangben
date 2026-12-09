@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# 商店截图（S30，plan-v2 §8 S30「演示店截图脚本」）：本机临时 Postgres + 本机服务端（演示入口开）+ 演示小店（种子就是线上审核店那一份
+# server/src/demo/seed.ts），Debug 包连本机 8787，从登录页「看看演示」进去逐页截整屏（StoreShotsUITests）。
+# 用法：scripts/store-shots.sh <UDID> <输出目录>（先 build-for-testing 到 ${DD}，默认 /tmp/yh-shots-dd）
+#   UDID 用 scripts/sim-create.sh 建的、本次专用的模拟器：6.9 寸 iPhone-17-Pro-Max（1320×2868）、6.3 寸 iPhone-17-Pro（1206×2622）、
+#   6.5 寸 iPhone-14-Plus（1284×2778）。脚本会把它的系统语言设成简体中文、给本 App 相机权限、状态栏固定 9:41 满电。
+# 输出：00-login … 09-settings.png（设备原始分辨率）和同名 .tree.txt（界面树，核对用）；02-sell 另出一张 02-sell-cam.png：
+#   模拟器没有相机，取景框是黑的，用 store-shots-camfill.py 把黑框换成「对着一张条码」的合成画面（码是审核条码页上的矿泉水）。
+# TEST=testReviewWalkthrough 时改跑审核走查（按 docs/appstore/submission.md 的 Review Notes 走一遍，截图 w01…w10）。
+# 口令随机生成，只在环境变量里，不写文件、不打印。结束时停服务端、删临时库。只关、只动传进来的这台模拟器。
+set -euo pipefail
+export LC_ALL=en_US.UTF-8
+udid="${1:?需要模拟器 UDID}"; out="${2:?需要输出目录}"
+DD="${DD:-/tmp/yh-shots-dd}"
+TEST="${TEST:-testStoreShots}"
+PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@16/bin}"
+here="$(cd "$(dirname "$0")" && pwd)"
+server="${here}/../../server"
+work=$(mktemp -d /tmp/yh-store-shots.XXXXXX)
+pgport=55690; port=8787   # 8787 是 Debug 包的默认地址
+pgpw=$(openssl rand -hex 16); pw=$(openssl rand -hex 12)
+export PGPASSWORD="${pgpw}"
+log() { echo "STORE-SHOTS $(date '+%F %T %Z') $*"; }
+cleanup() {
+  set +e
+  [[ -n "${spid:-}" ]] && kill "${spid}" 2>/dev/null
+  "${PGBIN}/pg_ctl" -D "${work}/pg" -m fast stop >/dev/null 2>&1
+  rm -rf "${work}"
+  log "清理：服务端已停、临时库已删"
+}
+trap cleanup EXIT
+
+printf '%s\n' "${pgpw}" > "${work}/pwfile"
+"${PGBIN}/initdb" -D "${work}/pg" -U yh --auth=scram-sha-256 --pwfile="${work}/pwfile" >/dev/null
+rm -f "${work}/pwfile"
+"${PGBIN}/pg_ctl" -D "${work}/pg" -o "-p ${pgport} -k ${work} -c listen_addresses=127.0.0.1" -l "${work}/pg.log" start >/dev/null
+"${PGBIN}/createdb" -h 127.0.0.1 -p ${pgport} -U yh yh_shots
+export DATABASE_URL="postgres://yh:${pgpw}@127.0.0.1:${pgport}/yh_shots"
+cd "${server}"
+node scripts/migrate.ts >/dev/null
+log "演示小店：$(printf '%s\n' "${pw}" | node scripts/create-demo-store.ts --username store-shots)"
+DEMO_LOGIN_ENABLED=1 PORT=${port} HOST=127.0.0.1 node src/server.ts > "${work}/server.log" 2>&1 &
+spid=$!
+for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null && break; sleep 0.2; done
+log "配置：$(curl -s "http://127.0.0.1:${port}/v1/config")"
+
+xcrun simctl boot "${udid}" 2>/dev/null || true
+xcrun simctl bootstatus "${udid}" -b >/dev/null
+xcrun simctl spawn "${udid}" defaults write "Apple Global Domain" AppleLanguages -array zh-Hans-CN
+xcrun simctl spawn "${udid}" defaults write "Apple Global Domain" AppleLocale zh_CN
+xcrun simctl shutdown "${udid}"; xcrun simctl boot "${udid}"; xcrun simctl bootstatus "${udid}" -b >/dev/null
+xcrun simctl status_bar "${udid}" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+  --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+xcrun simctl uninstall "${udid}" cn.yuanhuishop.zhangben 2>/dev/null || true
+xcrun simctl install "${udid}" "${DD}/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app"
+xcrun simctl privacy "${udid}" grant camera cn.yuanhuishop.zhangben
+rm -rf "${out}"; mkdir -p "${out}"
+# xcodebuild 跑完用例后偶尔挂着不退：截图在用例里已经写完，给它 7 分钟上限
+tmo=(); command -v timeout >/dev/null && tmo=(timeout 420)
+set +e
+(cd "${here}/.." && TEST_RUNNER_YH_SHOTS_BASE="http://localhost:${port}" TEST_RUNNER_YH_SHOTS_OUT="${out}" ${tmo[@]+"${tmo[@]}"} \
+  xcodebuild -project YuanhuiZhangben.xcodeproj -scheme YuanhuiZhangben -destination "id=${udid}" -derivedDataPath "${DD}" \
+  -collect-test-diagnostics never test-without-building "-only-testing:YuanhuiZhangbenUITests/StoreShotsUITests/${TEST}" 2>&1 \
+  | grep --line-buffered -E "error:|Test Case .*(passed|failed|skipped)" | tee "${work}/result")
+set -e
+grep -q "passed" "${work}/result" || { log "用例没通过"; exit 1; }
+[[ "${TEST}" == testStoreShots ]] || exit 0
+n=$(ls "${out}"/*.png 2>/dev/null | wc -l | tr -d ' ')
+log "截了 ${n} 张（应为 10）"
+[[ "${n}" == 10 ]] || exit 1
+# 要 Pillow（pip3 install --user pillow）
+python3 "${here}/store-shots-camfill.py" "${out}/02-sell.png" "${out}/02-sell-cam.png" 2100000000036
