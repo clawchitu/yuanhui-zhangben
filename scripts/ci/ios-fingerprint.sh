@@ -605,17 +605,29 @@ FAKE
     # 取 run: | 后面的脚本，去掉 10 格缩进；脚本里不许有 ${{ }}（值都经环境变量传）
     awk 'on && /^      - / { exit } on { sub(/^          /, ""); print } /^        run: \|$/ { on = 1 }' <<<"$x" | sed 's/\${{ steps\.pick\.outputs\.mode }}/full/' > "$rs/run.sh"
     [ -s "$rs/run.sh" ] && ! grep -qF '${{' "$rs/run.sh" || { no "「${f2}」一步的脚本取不出来，或里面还有没处理的 \${{ }}"; continue; }
-    # 被跳过的那一轮：上一轮留下的日志换成一个命名管道，另起一个进程往里写；谁打开它读，写的那头就会走下去、留下记号。
-    # 这样不管脚本怎么读（cat、grep、重定向，带不带 || true），只要读了就看得出来
-    skiplog() { rm -f "$rs/xcodebuild.log" "$rs/opened"; mkfifo "$rs/xcodebuild.log"; ( echo "上一轮留下的日志" > "$rs/xcodebuild.log" && : > "$rs/opened" ) >/dev/null 2>&1 & echo $!; }   # 后台进程不许占着 $( ) 的输出，不然取 pid 会一直等
+    # 被跳过的那一支一字不差：脚本头四行就是「if 被跳过 → 写一句说明（度量另删掉时间记录）→ exit 0 → fi」，前面、里面都不许多任何命令。
+    # 这一条管住「被跳过时读日志」这一整类（先 test 再读、读别的路径、换个命令读……），下面的真跑只是再从行为上验证一次
+    local want4
+    case "$f2" in
+      度量) want4='if [ "$DEDUP_SKIP" = true ]; then
+  echo "这一轮没有跑测试（同一份输入已经全量通过，见上面「输入指纹」一段），没有耗时可列。" | tee -a "$GITHUB_STEP_SUMMARY"
+  rm -f "${PHASES:-}"; exit 0
+fi' ;;
+      *) want4='if [ "$DEDUP_SKIP" = true ]; then
+  echo "偶发台账：这一轮没有跑测试（同一份输入已经全量通过），没有可记的；被引用的那一轮自己记过。" | tee -a "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi' ;;
+    esac
+    [ "$(head -4 "$rs/run.sh")" = "$want4" ] && ok "「${f2}」一步：被跳过的那一支一字不差，只写一句说明就退出（之前、之中没有别的命令）" || no "「${f2}」一步被跳过的那一支变了（或前面多了命令）：$(head -4 "$rs/run.sh" | tr '\n' '|')"
+    # 再从行为上验证一次：上一轮留下的日志是普通文件，内容是一个记号；被跳过时退出 0、不调脚本、记号不出现在输出和摘要里
+    # （上面一字不差的那条才是管住「被跳过时读日志」这一类的；这里不用命名管道之类的花样，免得把自检卡住）
+    local mark="上一轮的日志-$$-记号"
     runit() { ( cd "$rs" && rm -f called sum.md && DEDUP_SKIP="$1" RUNNER_TEMP="$rs" GITHUB_STEP_SUMMARY="$rs/sum.md" PHASES="$rs/phases.txt" FLAKY_ISSUE=1 RUN_URL=u WHERE=w "$BASH" -e run.sh > out.txt 2>&1 ); }
-    local wpid; wpid=$(skiplog)
+    echo "$mark" > "$rs/xcodebuild.log"
     rc=0; runit true || rc=$?
-    sleep 1; kill "$wpid" 2>/dev/null || true   # 它是 $( ) 里起的，不是本进程的子进程，不能 wait
-    [ $rc -eq 0 ] && [ ! -e "$rs/called" ] && [ ! -e "$rs/opened" ] && grep -qF "这一轮没有跑测试" "$rs/sum.md" 2>/dev/null \
-      && ok "「${f2}」一步真跑一遍：被跳过时退出 0、不调脚本、不打开上一轮留下的日志、摘要里写一句说明" \
-      || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，$([ -e "$rs/opened" ] && echo 读了上一轮的日志 || echo 没读日志)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
-    rm -f "$rs/xcodebuild.log"; echo "上一轮留下的日志" > "$rs/xcodebuild.log"
+    [ $rc -eq 0 ] && [ ! -e "$rs/called" ] && grep -qF "这一轮没有跑测试" "$rs/sum.md" 2>/dev/null && ! grep -qF "$mark" "$rs/sum.md" "$rs/out.txt" \
+      && ok "「${f2}」一步真跑一遍：被跳过时退出 0、不调脚本、上一轮日志的内容没进输出和摘要、摘要里写一句说明" \
+      || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
     for called in false ""; do
       rc=0; runit "$called" || rc=$?
       [ $rc -eq 0 ] && [ "$(wc -l < "$rs/called" 2>/dev/null | tr -d ' ')" = 1 ] && grep -qF "假脚本的输出" "$rs/sum.md" 2>/dev/null \
