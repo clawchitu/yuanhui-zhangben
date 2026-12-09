@@ -45,7 +45,8 @@ targets:
   YuanhuiZhangbenTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [AppTests]
+    # TestShared：单元测试和界面测试共用的清单（「每页打开一次」的路由名，RouteNamesTests 拿它和 Route.allCases 对照）
+    sources: [AppTests, TestShared]
     dependencies:
       - target: YuanhuiZhangben
     settings:
@@ -55,7 +56,7 @@ targets:
   YuanhuiZhangbenUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources: [UITests, TestShared]
     dependencies:
       - target: YuanhuiZhangben
     settings:

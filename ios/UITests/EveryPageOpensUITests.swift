@@ -7,12 +7,9 @@ import XCTest
 /// `S15UITests.testFamilyTraversalReachesEveryPage` 证明：那一条在全量（合并后、每晚）和改到首页 / 设置 / 首次进入 / 换购 / 导航的 PR 上跑。
 @MainActor
 final class EveryPageOpensUITests: XCTestCase {
-    /// `Route` 的全部取值（`ios/App/Features/Navigation/Route.swift`）。界面测试进程读不到 App 里的类型，所以抄一份；
-    /// `scripts/ci/ios-select-tests.sh --self-test` 逐条对照两边，加了路由没加到这里，每个 iOS PR 的「选测」一步就会红。
-    static let routes: [String] = [
-        "sell", "manualCode", "discount", "stockIn", "reports", "products", "settings", "records", "undoLast", "expiry",
-        "count", "pairing", "devices", "held", "deviceName", "scanner", "account", "deleteAccount", "logout", "pending",
-    ]
+    /// 要打开的路由：`RouteNames.all`（`ios/TestShared/RouteNames.swift`）。界面测试进程读不到 App 里的 `Route`，
+    /// 那份清单由单元测试 `RouteNamesTests` 和 `Route.allCases` 对照，多一条少一条都红（单元测试每个 iOS PR 都跑）。
+    static let routes = RouteNames.all
 
     func testFamilyOpensEveryPage() throws {
         let pages = Set(Self.routes.map { "page.\($0)" })

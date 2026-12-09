@@ -49,6 +49,8 @@ full ios/Config/*
 full ios/App/AppModel.swift
 full ios/App/AppRoot.swift
 full ios/App/UIFixture.swift
+# 单元测试和界面测试共用的清单（「每页打开一次」的路由名）
+full ios/TestShared/*
 full ios/App/Design/*
 # 扫码层：卖出、进货、登录、手输码、设置都在用，所有扫码的 UI 测试靠 FakeScanner 喂码
 full ios/App/Scanner/*
