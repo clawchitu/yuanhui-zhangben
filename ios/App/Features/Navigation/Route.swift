@@ -3,6 +3,8 @@ import SwiftUI
 
 /// 首页能去的每一个地方（§6.2）。入口按角色的能力表决定有没有；`RouteView` 再挡一次（直接塞路由也进不去）。
 /// 每条路由都有真页面（`RouteView.content` 不留兜底分支，加了路由不接页面就编译不过）。
+/// 加了路由，也加到 `ios/TestShared/RouteNames.swift`（每个 PR 都跑的「每页打开一次」照那份清单打开，单元测试 `RouteNamesTests`
+/// 拿它和 `Route.allCases` 对照，没加会红）。`allCases` 留给编译器生成，不要手写。
 /// 隐私政策不是路由：设置页和登录页一样，直接用系统浏览器打开 `AppServices.privacyURL`。
 enum Route: String, Hashable, CaseIterable, Sendable {
     case sell            // 03 系列

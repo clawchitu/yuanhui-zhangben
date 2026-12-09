@@ -166,7 +166,7 @@ cross_dir_check() {
       for u in $(cd "$base" && grep -rlw --include='*.swift' "$t" $dirs | grep -v "^$d/" | sort -u); do
         tb=$(printf 'ios/%s\n' "$u" | select_tests 2>/dev/null)
         # 用它的文件本身改了就跑全量（Navigation 引用每个页面、AppServices 这类公共层）：
-        # 页面接到导航上由冒烟集的遍历兜着，不要求页面全量
+        # 页面接到导航上由冒烟集的「每页打开一次」兜着（每条路由开得出真页面），不要求页面全量
         [ "$tb" = FULL ] && continue
         # 缺的：B 的测试里不在 A 里的（A 选了整个类，就算包含这个类的单条方法）
         x=$(while IFS= read -r y; do
@@ -178,6 +178,33 @@ cross_dir_check() {
   done
   [ $bad -eq 0 ] && echo "  [对] 各文件的规则包含了引用它的文件的测试（App 页面、扫码层、网络层、ShopCore 模块）"
   return $bad
+}
+
+# 「每页打开一次」的清单对不对，由单元测试 RouteNamesTests 管（拿清单和 Route.allCases 对照）。
+# Route.allCases 现在是编译器生成的全集；有人手写 allCases（case 带 @available 或关联值时只能手写）就不再是全集了，
+# 所以下面多一道绊线：ios/App 下出现手写的 allCases 就红，让改的人换一种对照办法。绊线按行找字面，换行等写法绕得过，靠评审。
+# 这里只按字面看那条线没断：清单文件编进了两个测试目标、单元测试在对照、界面测试照清单逐个打开并看 page.<路由>。
+# 字面核对拦不住「代码还在但不断言了」，那种改动靠评审看测试文件的 diff。参数：仓库根（自检里造反例用）。
+route_list_check() {
+  local root="${1:-}" bad=0 f hand=""
+  [ -n "${root}" ] || root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  rl_has() {   # rl_has <文件> <要有的一段> <说明>
+    f="${root}/$1"
+    [ -f "${f}" ] && grep -qF -- "$2" "${f}" || { echo "  [错] 路由清单核对：$3（$1 里要有「$2」）"; bad=1; }
+  }
+  rl_has ios/project.yml 'sources: [AppTests, TestShared]' "清单文件没编进单元测试目标"
+  rl_has ios/project.yml 'sources: [UITests, TestShared]' "清单文件没编进界面测试目标"
+  rl_has ios/AppTests/RouteNamesTests.swift 'let routes = Route.allCases.map(\.rawValue)' "单元测试没有拿 Route.allCases 对照"
+  rl_has ios/AppTests/RouteNamesTests.swift 'let diff = RouteNames.difference(list: RouteNames.all, routes: routes)' "单元测试没有拿清单和全集比"
+  rl_has ios/AppTests/RouteNamesTests.swift 'XCTAssertEqual(diff.missing, [], "Route 里有、清单里没有' "单元测试没有断言「Route 里有的清单里都有」"
+  rl_has ios/UITests/EveryPageOpensUITests.swift 'static let routes = RouteNames.all' "界面测试没有用共用的清单"
+  rl_has ios/UITests/EveryPageOpensUITests.swift 'for route in Self.routes' "界面测试没有照清单逐个打开"
+  rl_has ios/UITests/EveryPageOpensUITests.swift '"-uiRoute", route]' "界面测试没有用 -uiRoute 打开"
+  rl_has ios/UITests/EveryPageOpensUITests.swift 'identifier: "page.\(route)"' "界面测试看的不是 page.<路由>"
+  hand=$(grep -rlE --include='*.swift' '(var|let)[[:space:]]+allCases([^A-Za-z0-9_]|$)|typealias[[:space:]]+AllCases' "${root}/ios/App" 2>/dev/null | head -1) || true
+  [ -z "${hand}" ] || { echo "  [错] 路由清单核对：App 里有手写的 allCases（${hand#"${root}"/}）。RouteNamesTests 靠编译器生成的 Route.allCases 当全集，手写的可能漏路由；确实要手写，先给 RouteNamesTests 换一种对照办法，再改这条核对"; bad=1; }
+  [ ${bad} -eq 0 ] && echo "  [对] 「每页打开一次」：清单编进两个测试目标，单元测试拿它和 Route.allCases 对照，界面测试照它逐个打开"
+  return ${bad}
 }
 
 # PR 上的选测：标准输入是 PR 起点到 head 的改动文件；参数是增量基线用的分支名、临时目录、说明写到哪
@@ -235,7 +262,21 @@ self_test() {
   echo "选测规则自检："
   check "只改快过期页 → 不全量" NOTFULL ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → 跑 S27UITests" "$UI_TARGET/S27UITests" ios/App/Features/Expiry/ExpiryView.swift
-  check "只改快过期页 → 带冒烟的全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  # [决定 2] 开头的两条是「家用全页面遍历不在冒烟集里」的钉子；回滚决定 2 时和映射里的冒烟行一起改（见映射文件里的说明）
+  check "[决定 2] 只改快过期页 → 带冒烟的「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  check "[决定 2] 只改快过期页 → 不跑 9 分钟的家用全页面遍历" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Expiry/ExpiryView.swift
+  check "改首页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Home/HomeView.swift
+  check "改设置页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Settings/SettingsView.swift
+  check "改设置页里的扫码枪页 → 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Settings/ScannerStatusView.swift
+  # 决定 2 批准的范围是「家用全页面遍历只在全量和改到导航 / 首页 / 设置时跑」：不跑全量的其余改动（页面、ShopCore 的非公共模块、网络层按文件登记的、CI 自己）都不跑遍历，都带「每页打开一次」
+  check "改 ShopCore 购物篮（不是页面，也不全量）→ 不跑家用全页面遍历" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/ShopCore/Sources/ShopCore/Basket/PackConversion.swift
+  check "改 ShopCore 购物篮 → 带「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" ios/ShopCore/Sources/ShopCore/Basket/PackConversion.swift
+  check "改 CI 映射自己 → 不跑家用全页面遍历，带「每页打开一次」" "-$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" scripts/ci/ios-test-map.txt
+  check "改 CI 映射自己 → 带「每页打开一次」" "$UI_TARGET/EveryPageOpensUITests/testFamilyOpensEveryPage" scripts/ci/ios-test-map.txt
+  check "改首次进入（设置页用它的 DeviceNamePicker）→ 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Onboarding/OnboardingView.swift
+  check "改换购面板（首页直接弹它）→ 跑家用全页面遍历" "$UI_TARGET/S15UITests/testFamilyTraversalReachesEveryPage" ios/App/Features/Redeem/RedeemPanel.swift
+  check "改共用的路由清单（TestShared）→ 全量" FULL ios/TestShared/RouteNames.swift
+  check "只改「每页打开一次」自己 → 跑它" "$UI_TARGET/EveryPageOpensUITests" ios/UITests/EveryPageOpensUITests.swift
   check "只改快过期页 → 单元测试照跑" YuanhuiZhangbenTests ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → ShopCore 测试照跑" ShopCoreTests ios/App/Features/Expiry/ExpiryView.swift
   check "只改快过期页 → 不跑无关的 S22dUITests" "-$UI_TARGET/S22dUITests" ios/App/Features/Expiry/ExpiryView.swift
@@ -264,6 +305,43 @@ self_test() {
   check "改整件换算 PackConversion（进货也用）→ 跑 S19UITests" "$UI_TARGET/S19UITests" ios/ShopCore/Sources/ShopCore/Basket/PackConversion.swift
   check "改商品图缓存（网络层 ProductImages 按文件登记、在用）→ 跑 S19UITests" "$UI_TARGET/S19UITests" ios/ShopCore/Sources/ShopCore/Images/ProductImageDisk.swift
   cross_dir_check || fail=1
+  route_list_check || fail=1
+  # 反例：真文件抄到临时目录里改坏一处，核对必须为这个原因报错
+  local rr top; rr=$(mktemp -d -t ios-select-routes); top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  rl_bad() {
+    local desc="$1" file="$2" from="$3" to="$4" want="$5" msg x
+    for x in ios/project.yml ios/TestShared/RouteNames.swift ios/AppTests/RouteNamesTests.swift ios/UITests/EveryPageOpensUITests.swift; do
+      mkdir -p "${rr}/${x%/*}"; cp "${top}/${x}" "${rr}/${x}" 2>/dev/null || { echo "  [错] ${desc}：找不到 ${x}，反例没法做"; fail=1; return; }
+    done
+    FROM="${from}" TO="${to}" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/ or die "反例没改到\n"' "${rr}/${file}" 2>/dev/null \
+      || { echo "  [错] ${desc}：反例没造出来（文件里找不到要改的那一段）"; fail=1; return; }
+    if msg=$(route_list_check "${rr}" 2>&1); then echo "  [错] ${desc}：核对没报错"; fail=1
+    elif grep -qF -- "${want}" <<<"${msg}"; then echo "  [对] ${desc} → 核对报错"
+    else echo "  [错] ${desc}：报了错，但不是为这个原因（要有「${want}」）：${msg}"; fail=1; fi
+  }
+  rl_bad "清单文件不再编进单元测试目标" ios/project.yml 'sources: [AppTests, TestShared]' 'sources: [AppTests]' "没编进单元测试目标"
+  rl_bad "清单文件不再编进界面测试目标" ios/project.yml 'sources: [UITests, TestShared]' 'sources: [UITests]' "没编进界面测试目标"
+  rl_bad "单元测试不再拿 Route.allCases 对照" ios/AppTests/RouteNamesTests.swift 'let routes = Route.allCases.map(\.rawValue)' 'let routes = RouteNames.all' "没有拿 Route.allCases 对照"
+  rl_bad "单元测试拿清单和它自己比" ios/AppTests/RouteNamesTests.swift 'let diff = RouteNames.difference(list: RouteNames.all, routes: routes)' 'let diff = RouteNames.difference(list: RouteNames.all, routes: RouteNames.all)' "没有拿清单和全集比"
+  rl_bad "单元测试去掉「Route 里有的清单里都有」" ios/AppTests/RouteNamesTests.swift 'XCTAssertEqual(diff.missing, [], "Route 里有、清单里没有' '_ = (diff.missing, "' "没有断言"
+  rl_bad "界面测试改用自己抄的清单" ios/UITests/EveryPageOpensUITests.swift 'static let routes = RouteNames.all' 'static let routes = ["sell"]' "没有用共用的清单"
+  rl_bad "界面测试不再照清单逐个打开" ios/UITests/EveryPageOpensUITests.swift 'for route in Self.routes {' 'for route in ["sell"] {' "没有照清单逐个打开"
+  rl_bad "界面测试不再用 -uiRoute 打开" ios/UITests/EveryPageOpensUITests.swift '"-uiRoute", route]' '"-uiRoute", "sell"]' "没有用 -uiRoute 打开"
+  rl_bad "界面测试看的不是 page.<路由>" ios/UITests/EveryPageOpensUITests.swift 'identifier: "page.\(route)"' 'identifier: "page.home"' "看的不是 page.<路由>"
+  # 绊线的反例：四个真文件原样抄一份，App 里放一个手写 allCases 的 Route.swift；再放一个只是用到 allCases 的，不该报错
+  rm -rf "${rr:?}/ios"
+  for x in ios/project.yml ios/TestShared/RouteNames.swift ios/AppTests/RouteNamesTests.swift ios/UITests/EveryPageOpensUITests.swift; do
+    mkdir -p "${rr}/${x%/*}"; cp "${top}/${x}" "${rr}/${x}"
+  done
+  mkdir -p "${rr}/ios/App/Features/Navigation"
+  printf 'enum Route: String, CaseIterable {\n    case sell, brandNew\n    static let allCases: [Route] = [.sell]\n}\n' > "${rr}/ios/App/Features/Navigation/Route.swift"
+  if x=$(route_list_check "${rr}" 2>&1); then echo "  [错] App 里手写 allCases：核对没报错"; fail=1
+  elif grep -qF -- "手写的 allCases（ios/App/Features/Navigation/Route.swift）" <<<"${x}"; then echo "  [对] App 里手写 allCases → 核对报错"
+  else echo "  [错] App 里手写 allCases：报了错，但不是为这个原因：${x}"; fail=1; fi
+  printf 'enum Route: String, CaseIterable {\n    case sell, brandNew\n}\n// ForEach(Route.allCases, id: \\.self)\n' > "${rr}/ios/App/Features/Navigation/Route.swift"
+  if x=$(route_list_check "${rr}" 2>&1); then echo "  [对] App 里只是用到 allCases（没有手写）→ 核对不报错"
+  else echo "  [错] App 里只是用到 allCases 却报了错：${x}"; fail=1; fi
+  rm -rf "${rr}"
   # 改名：Route.swift 挪到 Expiry 下，旧路径也要算（真的 git 仓库里做一次）
   local g; g=$(mktemp -d -t ios-select-rename)
   ( cd "$g" && git init -q && mkdir -p ios/App/Features/Navigation ios/App/Features/Expiry \
