@@ -375,6 +375,12 @@ for page in privacy.html support.html; do
 done
 check "仓库里的 site 页面没有「待填」" no grep -q "待填" "$HERE"/../site/*.html
 
+t "S30：隐私政策和商店隐私标签、App 实际行为一致（docs/appstore/submission.md「隐私」）"
+P="$HERE/../site/privacy.html"
+check "账号名可能是手机号（标签报了电话号码）" grep -q "用户名由门店自己定，可以是手机号" "$P"
+check "不再写「不收集手机号」" no grep -q "IDFA）、手机号" "$P"
+check "导出全部数据要联系我们（App 里没有导出入口）" grep -q "需要导出全部数据、更正账号信息，或不方便在 App 里注销，请按下面的方式联系我们" "$P"
+
 t "仓库里的 Caddyfile.ip 四个域名站点都在（和线上一致），正常发布不受防护影响"
 for site in api.yuanhuishop.cn yuanhuishop.cn www.yuanhuishop.cn baoxiao.yuanhuishop.cn; do
   check "有 ${site}" grep -qE "^${site//./\\.}[[:space:]]*\\{" "$HERE/../Caddyfile.ip"
@@ -392,6 +398,7 @@ for page in index.html privacy.html support.html review-barcodes.html; do
   check "${page} 底部有网站备案号并链到工信部" grep -q 'href="https://beian.miit.gov.cn/"[^>]*>苏ICP备2026094233号-1<' "$f"
 done
 check "审核用条码页没有烟、酒字样" no grep -qE '烟|酒' "$HERE/../site/review-barcodes.html"
+check "首页不写「经营烟酒」（店名照营业执照保留；负责人 12/9 去烟酒、Fable 建议）" no grep -q '经营烟酒' "$HERE/../site/index.html"
 python3 -I "$HERE/../../scripts/gen-review-barcodes.py" > "$T/out" 2>&1
 check "审核用条码页和生成脚本的输出一致（改了种子要重新生成）" cmp -s "$T/out" "$HERE/../site/review-barcodes.html"
 

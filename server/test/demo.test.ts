@@ -1,6 +1,7 @@
 // S09：演示小店 —— 种子内容、每日重置（与种子逐表一致、有人在用就顺延、跨过重置的手机丢弃 outbox、恢复审核号）、
 // 重置与同步并发、演示登录在注销申请中的响应、createDevice 没拿账号锁就失败（§14 T1）。全部连真实 Postgres，时钟可拨。
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sql } from "kysely";
 import { createTestDb, databaseUrl, type TestDb } from "./helpers/db.ts";
@@ -65,7 +66,9 @@ describe("种子数据", () => {
     expect(products.length).toBe(SEED_PRODUCTS.length + 1);
     expect(products.length).toBeGreaterThanOrEqual(28);
     for (const p of products) {
-      expect(p.name).not.toMatch(/烟|酒|啤|白酒|红酒|香烟/);
+      expect(p.name).not.toMatch(/烟|酒|啤|茅台|雪茄|打火机|火柴|槟榔|中华/); // 烟草、酒、打火机一类（中华也是烟的牌子）都不放
+      // 不用真实品牌名（负责人 12/9「都改」：审核员和商店截图看到的都是通用名）
+      expect(p.name).not.toMatch(/可口|雪碧|农夫|康师傅|统一|美汁源|红牛|蒙牛|伊利|雀巢|乐事|奥利奥|桃李|双汇|绿箭|大白兔|洽洽|德芙|旺旺|清风|维达|云南白药|高露洁|舒肤佳|海飞丝|南孚/);
       expect([p.image_ver, p.image_key]).toEqual([0, null]);
     }
     const store = await db.selectFrom("stores").selectAll().where("id", "=", d.storeId).executeTakeFirstOrThrow();
@@ -97,6 +100,83 @@ describe("种子数据", () => {
     const ops = await db.selectFrom("ops").select(["status", "device_id"]).where("store_id", "=", d.storeId).execute();
     expect(new Set(ops.map((o) => o.status))).toEqual(new Set(["applied"]));
     expect(new Set(ops.map((o) => o.device_id))).toEqual(new Set([seedId(d.storeId, "device:seed")]));
+  });
+
+  it("审核用条码页（deploy/site/review-barcodes.html）上每个码都对得上种好的演示店：码在店里、名称和店里逐字一致；新商品码只在演示目录里；全部种子商品的码和名称钉死", async () => {
+    const clock = new TestClock(T0);
+    const d = await newDemo(clock);
+    const html = readFileSync(new URL("../../deploy/site/review-barcodes.html", import.meta.url), "utf8");
+    const labels = [...html.matchAll(/aria-label="EAN-13 (\d{13}) ([^"]+)"/g)].map((m) => ({ code: m[1]!, name: m[2]! }));
+    expect(labels.length).toBeGreaterThanOrEqual(10);
+    const rows = await tdb.kysely
+      .selectFrom("product_barcodes as b")
+      .innerJoin("products as p", (j) => j.onRef("p.store_id", "=", "b.store_id").onRef("p.id", "=", "b.product_id"))
+      .select(["b.barcode", "p.name"])
+      .where("b.store_id", "=", d.storeId)
+      .execute();
+    const inStore = new Map(rows.map((r) => [r.barcode, r.name]));
+    for (const l of labels) {
+      const cat = DEMO_CATALOG[l.code];
+      if (cat) {
+        expect(inStore.has(l.code), l.code).toBe(false);
+        expect(l.name, l.code).toBe(`${cat.name} ${cat.spec}`);
+      } else {
+        expect(inStore.has(l.code), `${l.code} 不在演示店里`).toBe(true);
+        // 页面名称 = 店里的名称，后面只许跟「（说明）」或「 整箱（说明）」
+        expect(l.name.replace(/( 整箱)?（[^）]*）$/, ""), `${l.code}：页面「${l.name}」`).toBe(inStore.get(l.code));
+      }
+    }
+    // Review Notes（docs/appstore/submission.md 4.1）里写死的码和商品：改种子顺序或名称要同步改那里和审核 PDF
+    expect(inStore.get("2100000000036")).toBe("矿泉水 550ml");
+    expect(inStore.get("2100000000111")).toBe("红烧牛肉面 桶装");
+    expect(inStore.get("2100000090013")).toBe("可乐 330ml");
+    expect(inStore.get("2100000090020")).toBe("散装辣条");
+    expect(DEMO_CATALOG["2000000000015"]?.name).toBe("演示可乐");
+    // 全部种子商品的码和名称（审核 PDF、Review Notes 都按这张表印的）：12/9 打火机换成垃圾袋沿用了原码，别的码都不动。
+    // 改这张表就要重新生成审核 PDF、同步 submission.md
+    const expected: Record<string, [string, string]> = {
+      cola: ["2100000000012", "可乐 330ml"],
+      sprite: ["2100000000029", "柠檬汽水 500ml"],
+      water: ["2100000000036", "矿泉水 550ml"],
+      tea: ["2100000000043", "冰红茶 500ml"],
+      greentea: ["2100000000050", "绿茶 500ml"],
+      juice: ["2100000000067", "橙汁饮料 450ml"],
+      redbull: ["2100000000074", "功能饮料 250ml"],
+      milk: ["2100000000081", "纯牛奶 250ml"],
+      yogurt: ["2100000000098", "乳酸饮料 250ml"],
+      coffee: ["2100000000104", "瓶装咖啡 268ml"],
+      noodle: ["2100000000111", "红烧牛肉面 桶装"],
+      chips: ["2100000000128", "薯片 75g"],
+      biscuit: ["2100000000135", "夹心饼干 116g"],
+      bread: ["2100000000142", "切片面包 400g"],
+      sausage: ["2100000000159", "火腿肠 30g"],
+      gum: ["2100000000166", "口香糖 5片"],
+      candy: ["2100000000173", "奶糖 114g"],
+      seeds: ["2100000000180", "瓜子 160g"],
+      choco: ["2100000000197", "巧克力 43g"],
+      nuts: ["2100000000203", "雪饼 84g"],
+      tissue: ["2100000000210", "抽纸 3层100抽"],
+      paper: ["2100000000227", "卷纸 4层"],
+      toothpaste: ["2100000000234", "牙膏 120g"],
+      brush: ["2100000000241", "牙刷 软毛"],
+      soap: ["2100000000258", "香皂 115g"],
+      shampoo: ["2100000000265", "洗发水 200ml"],
+      battery: ["2100000000272", "5号电池 2粒"],
+      trashbag: ["2100000000289", "垃圾袋 30只"],
+      umbrella: ["2100000000296", "折叠雨伞"],
+      bag: ["2100000000302", "背心塑料袋"],
+    };
+    expect(SEED_PRODUCTS.map((p) => p.key).sort()).toEqual(Object.keys(expected).sort());
+    const byProduct = await tdb.kysely
+      .selectFrom("product_barcodes as b")
+      .innerJoin("products as p", (j) => j.onRef("p.store_id", "=", "b.store_id").onRef("p.id", "=", "b.product_id"))
+      .select(["b.barcode", "b.pack_qty", "p.id", "p.name"])
+      .where("b.store_id", "=", d.storeId)
+      .execute();
+    for (const [key, [code, name]] of Object.entries(expected)) {
+      const single = byProduct.filter((r) => r.id === seedId(d.storeId, `product:${key}`) && Number(r.pack_qty) === 1);
+      expect(single.map((r) => [r.barcode, r.name]), key).toEqual([[code, name]]);
+    }
   });
 
   it("北京时间 16:00：nextResetAfter 取下一个 16:00（不含当下）", () => {
@@ -199,7 +279,7 @@ describe("每日重置", () => {
       op("sale_batch", {
         batch_id: randomUUID(),
         paid_total_fen: 300,
-        lines: [{ entry_id: randomUUID(), product_id: pid, name: "可口可乐 330ml", unit_name: "罐", pack_qty: 1, pack_count: 1, unit_price_fen: 300 }],
+        lines: [{ entry_id: randomUUID(), product_id: pid, name: "可乐 330ml", unit_name: "罐", pack_qty: 1, pack_count: 1, unit_price_fen: 300 }],
       }, { at: clock.now() }),
       op("product_upsert", { product_id: randomUUID(), barcode: "2100000099990", name: "离线登记", price_fen: 100, quick: true }, { at: clock.now() }),
       op("product_edit", { product_id: pid, price_fen: 1 }, { at: clock.now() }),

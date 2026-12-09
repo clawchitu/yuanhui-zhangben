@@ -294,6 +294,7 @@ self_test() {
   check "只改服务端 → 不全量" NOTFULL server/src/app.ts
   check "改 CI 自己 → 不全量" NOTFULL .github/workflows/ios.yml scripts/ci/ios-test-map.txt
   check "改联调测试 → 不选它（CI 里本来就跳过）" "-$UI_TARGET/S27LiveUITests" ios/UITests/S27LiveUITests.swift
+  check "改商店截图测试 → 不选它（CI 里本来就跳过）" "-$UI_TARGET/StoreShotsUITests" ios/UITests/StoreShotsUITests.swift
   check "改 ReleaseBuildUITests → 不在 Debug 里选它" "-$UI_TARGET/ReleaseBuildUITests" ios/UITests/ReleaseBuildUITests.swift
   check "中文路径在 Navigation 下 → 全量" FULL "ios/App/Features/Navigation/路由.swift"
   check "改首页 → 整类 S15 没选上，只选两条" "-$UI_TARGET/S15UITests" ios/App/Features/Home/HomeView.swift
