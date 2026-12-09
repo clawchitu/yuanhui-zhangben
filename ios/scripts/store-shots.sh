@@ -20,8 +20,24 @@ clear_shots() {
   for n in "${SHOTS[@]}"; do rm -f "$1/$n.png" "$1/$n.tree.txt"; done
   rm -f "$1/02-sell-cam.png"
 }
+# 用例结果判定（只看 xcodebuild 的结果行）：要有 passed，且没有 failed、skipped（被跳过不算走查过）
+judge_result() {
+  if grep -qE "Test skipped|Test Case .*skipped" "$1"; then echo "用例被跳过（原因见上面的 Test skipped 行，比如走查要北京时间 03:40 以后跑）" >&2; return 1; fi
+  if grep -qE "Test Case .*failed|error:" "$1" || ! grep -qE "Test Case .*passed" "$1"; then echo "用例没通过" >&2; return 1; fi
+}
 if [[ "${1:-}" == "--self-test" ]]; then
   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+  printf "%s\n" "Test Case '-[X testReviewWalkthrough]' passed (1.0 seconds)." > "$d/r-pass"
+  printf "%s\n" "X.swift:95: -[X testReviewWalkthrough] : Test skipped - 北京时间 03:40 以后再跑" "Test Case '-[X testReviewWalkthrough]' skipped (0.1 seconds)." > "$d/r-skip"
+  printf "%s\n" "X.swift:1: error: -[X t] : XCTAssertEqual failed" "Test Case '-[X t]' failed (2.0 seconds)." > "$d/r-fail"
+  : > "$d/r-empty"
+  # 一条跳过、一条通过：也不算过（不能只看有没有 passed）
+  cat "$d/r-skip" > "$d/r-mixed"; printf "%s\n" "Test Case '-[X testStoreShots]' passed (9.0 seconds)." >> "$d/r-mixed"
+  judge_result "$d/r-pass" || { echo "自检失败：passed 判成没通过"; exit 1; }
+  for r in r-skip r-fail r-empty r-mixed; do
+    if judge_result "$d/$r" 2>/dev/null; then echo "自检失败：$r 判成通过"; exit 1; fi
+  done
+  rm -f "$d"/r-*
   touch "$d/keep.md" "$d/README.png" "$d/99-family.png" "$d/01-home-old.png" "$d/w07-mine.png" \
         "$d/01-home.png" "$d/01-home.tree.txt" "$d/02-sell-cam.png" "$d/w03-reports.png"; mkdir "$d/sub"; touch "$d/sub/02-sell.png"
   clear_shots "$d"
@@ -86,8 +102,7 @@ set +e
   -collect-test-diagnostics never test-without-building "-only-testing:YuanhuiZhangbenUITests/StoreShotsUITests/${TEST}" 2>&1 \
   | grep --line-buffered -E "error:|Test skipped|Test Case .*(passed|failed|skipped)" | tee "${work}/result")
 set -e
-grep -q "skipped" "${work}/result" && { log "用例被跳过（看上面的原因，比如走查要北京时间 03:40 以后跑）"; exit 1; }
-grep -q "passed" "${work}/result" || { log "用例没通过"; exit 1; }
+judge_result "${work}/result" || exit 1
 [[ "${TEST}" == testStoreShots ]] || exit 0
 n=0; for x in "${SHOTS[@]:0:10}"; do [[ -f "${out}/${x}.png" ]] && n=$((n + 1)); done
 log "截了 ${n} 张（应为 10）"
