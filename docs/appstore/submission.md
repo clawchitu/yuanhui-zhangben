@@ -2,7 +2,7 @@
 
 plan-v2 §8 S30 / §10 的产出：商店文案、审核说明、Unlisted 申请、隐私标签答案、年龄分级、截图规格和提交前清单。2026-12-09 定稿（任务 s60），提交前要负责人逐项确认；本文件只是材料，不代表已经填进 App Store Connect。
 - 截图：`docs/screenshots/appstore/`（6.9 寸一套；6.3、6.5 寸用 `ios/scripts/store-shots.sh` 在对应模拟器上重截）。
-- Review Notes 的每一步由 `StoreShotsUITests/testReviewWalkthrough` 在演示小店里走过（`TEST=testReviewWalkthrough ios/scripts/store-shots.sh <UDID> <目录>`）；改了那几步的界面或文字要同步改这里。
+- Review Notes 的步骤（除了「新商品」要用相机，提审前真机扫一次，见第 8 节第 8 步）由 `StoreShotsUITests/testReviewWalkthrough` 从首页逐个点进去走过、带断言（`TEST=testReviewWalkthrough ios/scripts/store-shots.sh <UDID> <目录>`）；改了那几步的界面或文字要同步改这里。
 - 隐私标签答案和 `ios/App/Resources/PrivacyInfo.xcprivacy`、`deploy/site/privacy.html` 一致，`S30Tests` 钉住清单内容，`deploy/test/deploy.test.sh` 钉住隐私政策里的相关措辞。
 - 文中「强哥」= 负责人 Haoqiang，「我」= Chitu/Tomo。
 
@@ -91,7 +91,7 @@ plan-v2 §8 S30 / §10 的产出：商店文案、审核说明、Unlisted 申请
 **版权**：`2026 Haoqiang Lyu`（商店上显示的卖家是强哥个人；待负责人确认）
 **类别**：主类别「商务」，副类别不填（「财务」容易被当成金融类 App 追问资质）
 
-文案原则：只写现在有的功能（逐条对过代码和截图；Review Notes 的每一步都在模拟器上用演示小店实际走过一遍，见 PR 里的 testReviewWalkthrough）；不出现「烟」「酒」；第一段就说清楚「门店自用、账号由门店开通」。
+文案原则：只写现在有的功能（逐条对过代码和截图；Review Notes 的步骤都在模拟器上用演示小店从首页点进去实际走过一遍（testReviewWalkthrough），只有要相机的「新商品」留到真机）；不出现「烟」「酒」；第一段就说清楚「门店自用、账号由门店开通」。
 
 ---
 
@@ -150,7 +150,7 @@ plan-v2 §8 S30 / §10 的产出：商店文案、审核说明、Unlisted 申请
 **联系人**：姓＿＿ 名＿＿ 电话＿＿＿＿ 邮箱＿＿＿＿（强哥填；苹果审核员会打这个电话）
 **附件**：不放（授权书按 11/20 的决定，被要求了再补）
 
-### 4.1 Review Notes（英文，填进 ASC；约 3,750 字节，上限 4,000；中括号那处填的话控制在 200 字节内）
+### 4.1 Review Notes（英文，填进 ASC；约 3,800 字节，上限 4,000；中括号那处填的话控制在 170 字节（约 25 个英文单词）内）
 
 ```
 WHAT THIS APP IS
@@ -164,11 +164,11 @@ HOW TO SIGN IN (both open the same demo store, "演示小店", which has sample 
 1. On the sign-in screen tap "看看演示" (Try the demo). No account needed. This entry is available to every user in the released version and is described in the App Store description.
 2. Or sign in with the review account above.
 On first sign-in, keep the defaults and tap "好了，开始用" (Start).
-The demo store is reset automatically every day at 16:00 Beijing time (08:00 UTC).
+The demo store is reset automatically every day at 16:00 Beijing time (08:00 UTC), or an hour later if it is in use.
 
 MAIN FLOWS (no second phone and no physical barcode needed)
 - Sell: Home > "卖出" (Sell) > "手输条码" (Enter barcode) under the viewfinder > type 2100000000036 (bottled water) > "就是它，加进去" (Add). Add 2100000000111 (instant noodles) the same way. Tap "收好钱了，记账" (Paid, record it). "抹零 / 改总价" rounds off the total.
-- Undo: Home > "记错了" (Made a mistake) on the "刚记的" (Just recorded) card, or Home > "看账" > "记了 N 笔" > "撤销" (Void).
+- Undo: Home > "记错了" (Made a mistake) on the "刚记的" (Just recorded) card > "整笔都撤销" (Void the whole sale), or Home > "看账" > "记了 N 笔" > "撤销" (Void) on any sale.
 - Stock in: Home > "进货" (Stock in) > "手输条码" > 2100000090013 (a case of 24 cans) > "就是它，加进去" > set "进了几箱" (number of cases) and "每箱进价" (cost per case) > "确认入库" (Confirm).
 - New product (needs the camera): in Sell, scan 2000000000015 from the barcode page below. Our own server looks up the name (demo codes come from a built-in demo catalogue) and the new-product form opens with the name filled in. Typed codes only match products already in the store.
 - Reports: Home > "看账" (Reports): today / this month, profit, best sellers, low stock, expiring items. "Today" follows Beijing time; if it is empty, record a sale first or tap "本月" (This month).
@@ -185,8 +185,8 @@ The camera is used only to scan product barcodes and sign-in QR codes, and to ta
 
 - **这是什么**：江阴一家家庭小店（营业执照名「江阴市周庄元辉烟酒店」，就是隐私政策里的运营者）自用的记账工具，家里人在自己手机上扫条码记卖出、进货、盘点、每天的账。只是通用记账工具，不卖、不推广任何商品；不收款、无内购、无广告、无第三方 SDK。账号由店里开通，不开放注册。开发者（强哥个人账号）为这家店开发和维护 [关系]；店是数据控制方，App 备案在店名下。
 - **分发**：用户只有这家店的老板、家人和收银员。本版本按 Unlisted 分发提交，同时提交 Unlisted 申请。只上中国大陆，只有简体中文。
-- **怎么登录**（两种都进同一家只有假数据的「演示小店」）：①登录页点「看看演示」，不用账号；这个入口在正式版里对所有人都在，商店简介里也写了。②用上面的审核账号登录。第一次登录保持默认，点「好了，开始用」。演示店每天北京时间 16:00 自动恢复。
-- **主要流程**（不需要第二台手机、不需要实物条码）：卖出（手输 2100000000036、2100000000111 → 收好钱了，记账；抹零）；撤销（首页「记错了」或 看账 → 记了 N 笔 → 撤销）；进货（手输 2100000090013 整箱码 → 就是它，加进去 → 进了几箱、每箱进价 → 确认入库）；新商品（要用相机：卖出页对着条码页扫 2000000000015，自己的服务器查到名称，进登记页；手输只能找店里已有的商品）；看账（今天按北京时间，空的话先卖一笔或点「本月」）；商品、快过期、盘点；注销（更多 → 账号与密码 → 注销账号，注销中仍能登录并撤回，每日恢复也会撤回）。
+- **怎么登录**（两种都进同一家只有假数据的「演示小店」）：①登录页点「看看演示」，不用账号；这个入口在正式版里对所有人都在，商店简介里也写了。②用上面的审核账号登录。第一次登录保持默认，点「好了，开始用」。演示店每天北京时间 16:00 自动恢复（正有人用就推后一小时）。
+- **主要流程**（不需要第二台手机、不需要实物条码）：卖出（手输 2100000000036、2100000000111 → 收好钱了，记账；抹零）；撤销（首页「记错了」→ 整笔都撤销，或 看账 → 记了 N 笔 → 任一笔的「撤销」）；进货（手输 2100000090013 整箱码 → 就是它，加进去 → 进了几箱、每箱进价 → 确认入库）；新商品（要用相机：卖出页对着条码页扫 2000000000015，自己的服务器查到名称，进登记页；手输只能找店里已有的商品）；看账（今天按北京时间，空的话先卖一笔或点「本月」）；商品、快过期、盘点；注销（更多 → 账号与密码 → 注销账号，注销中仍能登录并撤回，每日恢复也会撤回）。
 - **相机和权限**：只用来扫条码、扫登录码、可选的给商品拍照；想试扫码，电脑打开 yuanhuishop.cn/review-barcodes 用手机对着屏幕扫；除了「新商品」，以上每一步不用相机也能走通。「从相册选」用系统选图器，不要相册权限；蓝牙扫码枪是键盘模式，不要蓝牙权限。
 
 ### 4.3 演示账号：现状和建议的预置内容
@@ -250,7 +250,7 @@ The app has been submitted to App Review with a note in Review Notes that we are
 
 ### 7.1 要哪些尺寸（苹果规格页，2026-12-09 查）
 - 这个 App 只支持 iPhone（`TARGETED_DEVICE_FAMILY = 1`），不用 iPad 截图。
-- 6.9 寸（大灵动岛）接受 1320×2868 / 1290×2796 / 1260×2736，**交这一套就行**，其余尺寸苹果自动缩。规格页总述里又写了「至少一张中号灵动岛（6.3 寸）截图」，前后矛盾，所以 6.3 寸（1206×2622）和 6.5 寸（1284×2778）也各截了一套，建议 **6.9 + 6.3 都传**，6.5 备用。
+- 6.9 寸（大灵动岛）接受 1320×2868 / 1290×2796 / 1260×2736，**交这一套就行**，其余尺寸苹果自动缩。规格页总述里又写了「至少一张中号灵动岛（6.3 寸）截图」，前后矛盾，所以 6.3 寸（1206×2622）和 6.5 寸（1284×2778）也各截了一套（12/9 的成品在负责人那份材料的附件里，没进仓库；要重截用 `ios/scripts/store-shots.sh` 在 iPhone-17-Pro / iPhone-14-Plus 模拟器上跑），建议 **6.9 + 6.3 都传**，6.5 备用。
 - 每个尺寸 1–10 张，PNG/JPEG，不能有透明通道。
 - 2027 年 4 月起用 iOS 27.1 SDK 的 App 还要 iPhone Duo 截图，现在不用管。
 
@@ -285,7 +285,7 @@ The app has been submitted to App Review with a note in Review Notes that we are
 | 5 | **强哥用审核号登录，亲自看一遍演示店内容** | 强哥 | 11/28 说好的 |
 | 6 | 店里测试数据清一次，黄总开始真实使用（数据带到上架） | 强哥定时点 → 我执行 | 时点待定 |
 | 7 | 出 **Release** 构建：main 上 Release 配置 archive，版本号 1.0（ASC 里的版本是 1.0，必须一致），build 号按北京时间；跑 `release-check.sh`（Release：包里无 IP、无 ATS 例外、无私有 CA）；上传 | 我 | 不是 TestFlight 那个 Beta 包 |
-| 8 | 新构建先进内部测试组，我在真机/模拟器上用正式域名登录走一遍卖出、看账 | 我（真机那部分需要强哥或黄总） | 冒烟 |
+| 8 | 新构建先进内部测试组，用审核号在真机上走一遍 Review Notes：卖出、撤销、进货、看账、注销入口，**加上用相机对着 yuanhuishop.cn/review-barcodes 扫 2000000000015 登记新商品**（模拟器没有相机，只有这一步没自动化） | 真机那部分需要强哥或黄总，我在旁边对 | 冒烟 |
 | 9 | 用 API 填：文案、版权、类别、隐私政策网址、分级、免费、只中国大陆、审核信息（含审核号密码）、发布方式改手动、选构建、传截图 | 我（需主会话明确放行 ASC 写操作）**或** 强哥网页 | 二选一 |
 | 10 | App 隐私标签按第 3.2 节填并点「发布」 | **强哥网页** | 无 API |
 | 11 | 「App 合规」页填 ICP 备案号 苏ICP备2026094233号-2A | **强哥网页** | 无 API |

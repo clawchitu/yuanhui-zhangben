@@ -4,7 +4,7 @@ import XCTest
 /// 商店截图（S30）：连本机服务端（演示入口开着、建好了演示小店，数据就是线上审核店同一份种子 server/src/demo/seed.ts），
 /// 从登录页「看看演示」进演示小店，逐页截整屏写到 YH_SHOTS_OUT（PNG，设备原始分辨率）。
 /// 平时跳过；由 scripts/store-shots.sh 经 TEST_RUNNER_YH_SHOTS_BASE / TEST_RUNNER_YH_SHOTS_OUT 触发。
-/// testReviewWalkthrough 按 docs/appstore/submission.md 里 Review Notes 的步骤走一遍（只手输条码、不用相机、不用第二台手机），
+/// testReviewWalkthrough 用审核号登录，按 docs/appstore/submission.md 里 Review Notes 的步骤从首页点进去走一遍（只手输条码、不用相机、不用第二台手机），
 /// 改了那几步的界面或文字，跑它（scripts/store-shots.sh 换 -only-testing）并同步 Review Notes。
 @MainActor
 final class StoreShotsUITests: XCTestCase {
@@ -70,63 +70,118 @@ final class StoreShotsUITests: XCTestCase {
 
     private func tapIfThere(_ e: XCUIElement, _ t: TimeInterval = 5) { if e.waitForExistence(timeout: t) { e.tap() } }
 
+    private func padKey(_ app: XCUIApplication, _ pad: String, _ digits: String) {
+        for ch in digits {
+            app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", pad, String(ch))).firstMatch.tap()
+        }
+    }
+
+    /// 从首页进某个入口：每段都从冷启动的首页开始，按 Review Notes 写的路径点进去（不塞路由）
+    private func home(_ extra: [String] = []) -> XCUIApplication {
+        let app = open(extra)
+        XCTAssertTrue(el(app, "page.home").waitForExistence(timeout: 30))
+        sleep(2)
+        return app
+    }
+
+    /// 不能自动化的一步：「新商品」要用相机扫条码页（模拟器没有相机）。这里只钉住「手输新码不能登记」，
+    /// 和 Review Notes 的写法一致；相机那条路由提审前在真机上对着 yuanhuishop.cn/review-barcodes 扫一次（submission.md 第 8 节）。
     func testReviewWalkthrough() throws {
+        // 走查用审核号的账号密码登录（Review Notes 的第 2 种）；「看看演示」那条由 testStoreShots 走
+        let user = try XCTUnwrap(env["YH_SHOTS_USER"]), password = try XCTUnwrap(env["YH_SHOTS_PASSWORD"])
         var app = open([], fresh: true)
         XCTAssertTrue(el(app, "page.login").waitForExistence(timeout: 30))
-        el(app, "login.demo").tap()
+        let u = app.textFields["login.username"]
+        u.tap()
+        u.typeText(user)
+        let p = app.secureTextFields["login.password"]
+        p.tap()
+        p.typeText(password)
+        app.buttons["login.submit"].tap()
         XCTAssertTrue(el(app, "onboarding.done").waitForExistence(timeout: 60))
         el(app, "onboarding.done").tap()
         XCTAssertTrue(el(app, "page.home").waitForExistence(timeout: 30))
-        // 卖出：手输两个码，记账
+
+        // 1. 卖出：首页「卖出」→「手输条码」→ 输码 →「就是它，加进去」，两样 →「收好钱了，记账」
         el(app, "home.sell").tap()
-        sleep(2)
+        for code in ["2100000000036", "2100000000111"] {
+            XCTAssertTrue(app.buttons["手输条码"].firstMatch.waitForExistence(timeout: 10))
+            app.buttons["手输条码"].firstMatch.tap()
+            typeCode(app, code)
+            XCTAssertTrue(el(app, "manual.pick").waitForExistence(timeout: 5))
+            XCTAssertEqual(el(app, "manual.pick").label, "就是它，加进去")
+            el(app, "manual.pick").tap()
+            sleep(1)
+        }
         try save(app, "w01-sell")
-        tapIfThere(app.buttons["手输条码"].firstMatch)
-        typeCode(app, "2100000000036")
-        sleep(2)
-        try save(app, "w02-manual-typed")
-        tapIfThere(el(app, "manual.pick"))
-        sleep(2)
-        try save(app, "w03-sell-1")
-        tapIfThere(app.buttons["手输条码"].firstMatch)
-        typeCode(app, "2100000000111")
-        sleep(1)
-        tapIfThere(el(app, "manual.pick"))
-        sleep(2)
-        try save(app, "w04-sell-2")
         XCTAssertEqual(el(app, "sell.total").label, "6.50 元", "水 2 元 + 面 4.5 元")
         el(app, "sell.commit").tap()
         XCTAssertTrue(el(app, "sell.empty").waitForExistence(timeout: 10), "记完回到空的一单")
-        sleep(1)
-        try save(app, "w05-after-commit")
-        // 进货：整箱码
         app.terminate()
-        app = open(["-uiRoute", "stockIn"])
+
+        // 2. 撤销：首页「刚记的」卡片上的「记错了」→ 撤销这一笔
+        app = home()
+        XCTAssertTrue(el(app, "home.undo").exists, "首页有「记错了」")
+        el(app, "home.undo").tap()
+        XCTAssertTrue(el(app, "undo.sheet").waitForExistence(timeout: 10))
+        try save(app, "w02-undo")
+        XCTAssertTrue(el(app, "undo.all").exists, "撤销整笔的按钮")
+        el(app, "undo.all").tap()
         sleep(3)
-        tapIfThere(app.buttons["手输条码"].firstMatch)
+        app.terminate()
+
+        // 3. 看账：首页「看账」→「记了 N 笔」→ 记的账（刚才那笔标为已撤销）
+        app = home()
+        el(app, "home.reports").tap()
+        XCTAssertTrue(el(app, "reports.records").waitForExistence(timeout: 15))
+        try save(app, "w03-reports")
+        el(app, "reports.records").tap()
+        XCTAssertTrue(el(app, "records.card.0").waitForExistence(timeout: 10))
+        XCTAssertTrue(el(app, "records.voided").waitForExistence(timeout: 10), "撤销了的那笔在记的账里标出来")
+        XCTAssertTrue(el(app, "records.undo").exists, "别的卡片上有「撤销」")
+        try save(app, "w04-records")
+        app.terminate()
+
+        // 4. 进货：首页「进货」→「手输条码」→ 整箱码 → 每箱进价 48 →「确认入库」
+        app = home()
+        el(app, "home.stockIn").tap()
+        XCTAssertTrue(app.buttons["手输条码"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["手输条码"].firstMatch.tap()
         typeCode(app, "2100000090013")
-        sleep(1)
-        try save(app, "w06-stock-typed")
-        tapIfThere(el(app, "manual.pick"))
-        XCTAssertTrue(el(app, "stockIn.commit").waitForExistence(timeout: 10), "整箱码进了进货卡片（进了几箱、每箱进价、确认入库）")
-        sleep(2)
-        try save(app, "w07-stock-card")
-        // 新商品：演示目录里的码
+        XCTAssertTrue(el(app, "manual.pick").waitForExistence(timeout: 5))
+        el(app, "manual.pick").tap()
+        XCTAssertTrue(el(app, "stockIn.commit").waitForExistence(timeout: 10), "整箱码进了进货卡片")
+        XCTAssertTrue(app.staticTexts["进了几箱"].exists && app.staticTexts["每箱进价"].exists, "Review Notes 写的两个字段")
+        el(app, "stockIn.cost").tap()
+        XCTAssertTrue(el(app, "stockIn.keypad").waitForExistence(timeout: 5))
+        padKey(app, "stockIn.keypad", "48")
+        try save(app, "w05-stock")
+        XCTAssertTrue(el(app, "stockIn.commit").isEnabled)
+        el(app, "stockIn.commit").tap()
+        XCTAssertTrue(el(app, "stockIn.empty").waitForExistence(timeout: 10), "入库后回到「扫一下送来的货」")
         app.terminate()
-        app = open(["-uiRoute", "sell"])
-        sleep(3)
-        tapIfThere(app.buttons["手输条码"].firstMatch)
+
+        // 5. 新商品：手输新码不能登记（要用相机，见上面的说明）
+        app = home()
+        el(app, "home.sell").tap()
+        XCTAssertTrue(app.buttons["手输条码"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["手输条码"].firstMatch.tap()
         typeCode(app, "2000000000015")
-        sleep(2)
-        XCTAssertFalse(el(app, "manual.pick").isEnabled, "手输只找店里已有的商品：新码要用相机扫（Review Notes 这样写的）")
-        try save(app, "w08-new-typed")
-        // 看账、记的账、账号与密码
+        sleep(1)
+        XCTAssertFalse(el(app, "manual.pick").isEnabled, "手输只找店里已有的商品")
         app.terminate()
-        for r in ["reports", "records", "account"] {
-            app = open(["-uiRoute", r])
-            sleep(5)
-            try save(app, "w10-\(r)")
-            app.terminate()
-        }
+
+        // 6. 注销入口：首页「更多」→「账号与密码」→「注销账号」（只看到确认页，不提交）
+        app = home()
+        el(app, "home.more").tap()
+        XCTAssertTrue(el(app, "settings.item.account").waitForExistence(timeout: 10))
+        el(app, "settings.item.account").tap()
+        let del = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '注销账号'")).firstMatch
+        XCTAssertTrue(del.waitForExistence(timeout: 10))
+        del.tap()
+        XCTAssertTrue(el(app, "deleteAccount.confirm").waitForExistence(timeout: 10))
+        XCTAssertTrue(el(app, "deleteAccount.password").exists, "要再输一次密码")
+        try save(app, "w06-delete")
+        app.terminate()
     }
 }

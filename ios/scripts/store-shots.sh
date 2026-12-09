@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 商店截图（S30，plan-v2 §8 S30「演示店截图脚本」）：本机临时 Postgres + 本机服务端（演示入口开）+ 演示小店（种子就是线上审核店那一份
 # server/src/demo/seed.ts），Debug 包连本机 8787，从登录页「看看演示」进去逐页截整屏（StoreShotsUITests）。
-# 用法：scripts/store-shots.sh <UDID> <输出目录>（先 build-for-testing 到 ${DD}，默认 /tmp/yh-shots-dd）
+# 用法：scripts/store-shots.sh <UDID> <输出目录>（先 build-for-testing 到 ${DD}，默认 /tmp/yh-shots-dd）；scripts/store-shots.sh --self-test
+# 输出目录里只清本脚本产出的同名文件，别的不动。
 #   UDID 用 scripts/sim-create.sh 建的、本次专用的模拟器：6.9 寸 iPhone-17-Pro-Max（1320×2868）、6.3 寸 iPhone-17-Pro（1206×2622）、
 #   6.5 寸 iPhone-14-Plus（1284×2778）。脚本会把它的系统语言设成简体中文、给本 App 相机权限、状态栏固定 9:41 满电。
 # 输出：00-login … 09-settings.png（设备原始分辨率）和同名 .tree.txt（界面树，核对用）；02-sell 另出一张 02-sell-cam.png：
@@ -10,6 +11,18 @@
 # 口令随机生成，只在环境变量里（数据库口令建库时在 0700 临时目录里短暂落一次盘、用完即删），不打印。结束时停服务端、删临时库。只关、只动传进来的这台模拟器。
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
+
+# 只清本脚本产出的文件（00-…/w01-… 的 .png、.tree.txt），输出目录里别的东西一律不动
+clear_shots() {
+  find "$1" -maxdepth 1 -type f \( -name '[0-9][0-9]-*.png' -o -name '[0-9][0-9]-*.tree.txt' -o -name 'w[0-9][0-9]-*.png' -o -name 'w[0-9][0-9]-*.tree.txt' \) -delete
+}
+if [[ "${1:-}" == "--self-test" ]]; then
+  d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+  touch "$d/keep.md" "$d/README.png" "$d/01-home.png" "$d/01-home.tree.txt" "$d/w03-reports.png"; mkdir "$d/sub"; touch "$d/sub/02-sell.png"
+  clear_shots "$d"
+  left=$(cd "$d" && find . -type f | LC_ALL=C sort | tr '\n' ' ')
+  [[ "$left" == "./README.png ./keep.md ./sub/02-sell.png " ]] && { echo "自检通过"; exit 0; } || { echo "自检失败：剩下 $left"; exit 1; }
+fi
 udid="${1:?需要模拟器 UDID}"; out="${2:?需要输出目录}"
 mkdir -p "${out}"; out=$(cd "${out}" && pwd)   # 下面会 cd 到 server/，相对路径要先转成绝对路径
 DD="${DD:-/tmp/yh-shots-dd}"
@@ -39,11 +52,14 @@ rm -f "${work}/pwfile"
 export DATABASE_URL="postgres://yh:${pgpw}@127.0.0.1:${pgport}/yh_shots"
 cd "${server}"
 node scripts/migrate.ts >/dev/null
-log "演示小店：$(printf '%s\n' "${pw}" | node scripts/create-demo-store.ts --username store-shots)"
+demo=$(printf '%s\n' "${pw}" | node scripts/create-demo-store.ts --username store-shots)   # 失败时 set -e 在这里停
+log "演示小店：${demo}"
+# 端口被别的服务端占着时，新起的会绑定失败退出，而 healthz 由旧的回 200：先确认端口空着
+if curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then log "端口 ${port} 已经有服务在跑，先停掉它"; exit 1; fi
 DEMO_LOGIN_ENABLED=1 PORT=${port} HOST=127.0.0.1 node src/server.ts > "${work}/server.log" 2>&1 &
 spid=$!
 for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null && break; sleep 0.2; done
-curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null || { log "服务端没起来（端口 ${port} 被占？）"; tail -20 "${work}/server.log"; exit 1; }
+curl -fs "http://127.0.0.1:${port}/healthz" >/dev/null && kill -0 "${spid}" 2>/dev/null || { log "服务端没起来"; tail -20 "${work}/server.log"; exit 1; }
 log "配置：$(curl -s "http://127.0.0.1:${port}/v1/config")"
 
 xcrun simctl boot "${udid}" 2>/dev/null || true
@@ -56,11 +72,11 @@ xcrun simctl status_bar "${udid}" override --time "9:41" --dataNetwork wifi --wi
 xcrun simctl uninstall "${udid}" cn.yuanhuishop.zhangben 2>/dev/null || true
 xcrun simctl install "${udid}" "${DD}/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app"
 xcrun simctl privacy "${udid}" grant camera cn.yuanhuishop.zhangben
-rm -rf "${out}"; mkdir -p "${out}"
+clear_shots "${out}"
 # xcodebuild 跑完用例后偶尔挂着不退：截图在用例里已经写完，给它 7 分钟上限
 tmo=(); command -v timeout >/dev/null && tmo=(timeout 420)
 set +e
-(cd "${here}/.." && TEST_RUNNER_YH_SHOTS_BASE="http://localhost:${port}" TEST_RUNNER_YH_SHOTS_OUT="${out}" ${tmo[@]+"${tmo[@]}"} \
+(cd "${here}/.." && TEST_RUNNER_YH_SHOTS_BASE="http://localhost:${port}" TEST_RUNNER_YH_SHOTS_OUT="${out}" TEST_RUNNER_YH_SHOTS_USER=store-shots TEST_RUNNER_YH_SHOTS_PASSWORD="${pw}" ${tmo[@]+"${tmo[@]}"} \
   xcodebuild -project YuanhuiZhangben.xcodeproj -scheme YuanhuiZhangben -destination "id=${udid}" -derivedDataPath "${DD}" \
   -collect-test-diagnostics never test-without-building "-only-testing:YuanhuiZhangbenUITests/StoreShotsUITests/${TEST}" 2>&1 \
   | grep --line-buffered -E "error:|Test Case .*(passed|failed|skipped)" | tee "${work}/result")
