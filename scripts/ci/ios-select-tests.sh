@@ -181,7 +181,7 @@ cross_dir_check() {
 }
 
 # 「每页打开一次」的清单对不对，由单元测试 RouteNamesTests 管（拿清单和 Route.allCases 对照）。
-# Route.allCases 现在是编译器生成的全集；有人手写 allCases（case 带 @available 或关联值时只能手写）就不再是全集了，
+# Route.allCases 现在是编译器生成的全集；有人手写 allCases（case 带 @available 时编译器不再生成，只能手写）就不再是全集了，
 # 所以下面多一道绊线：ios/App 下出现手写的 allCases 就红，让改的人换一种对照办法。绊线按行找字面，换行等写法绕得过，靠评审。
 # 这里只按字面看那条线没断：清单文件编进了两个测试目标、单元测试在对照、界面测试照清单逐个打开并看 page.<路由>。
 # 字面核对拦不住「代码还在但不断言了」，那种改动靠评审看测试文件的 diff。参数：仓库根（自检里造反例用）。
@@ -201,7 +201,7 @@ route_list_check() {
   rl_has ios/UITests/EveryPageOpensUITests.swift 'for route in Self.routes' "界面测试没有照清单逐个打开"
   rl_has ios/UITests/EveryPageOpensUITests.swift '"-uiRoute", route]' "界面测试没有用 -uiRoute 打开"
   rl_has ios/UITests/EveryPageOpensUITests.swift 'identifier: "page.\(route)"' "界面测试看的不是 page.<路由>"
-  hand=$(grep -rlE --include='*.swift' '(var|let)[[:space:]]+allCases([^A-Za-z0-9_]|$)|typealias[[:space:]]+AllCases' "${root}/ios/App" 2>/dev/null | head -1) || true
+  hand=$(grep -rlE --include='*.swift' '(var|let)[[:space:]]+allCases([^A-Za-z0-9_]|$)' "${root}/ios/App" 2>/dev/null | head -1) || true
   [ -z "${hand}" ] || { echo "  [错] 路由清单核对：App 里有手写的 allCases（${hand#"${root}"/}）。RouteNamesTests 靠编译器生成的 Route.allCases 当全集，手写的可能漏路由；确实要手写，先给 RouteNamesTests 换一种对照办法，再改这条核对"; bad=1; }
   [ ${bad} -eq 0 ] && echo "  [对] 「每页打开一次」：清单编进两个测试目标，单元测试拿它和 Route.allCases 对照，界面测试照它逐个打开"
   return ${bad}
@@ -338,6 +338,10 @@ self_test() {
   if x=$(route_list_check "${rr}" 2>&1); then echo "  [错] App 里手写 allCases：核对没报错"; fail=1
   elif grep -qF -- "手写的 allCases（ios/App/Features/Navigation/Route.swift）" <<<"${x}"; then echo "  [对] App 里手写 allCases → 核对报错"
   else echo "  [错] App 里手写 allCases：报了错，但不是为这个原因：${x}"; fail=1; fi
+  printf 'enum Route: String, CaseIterable {\n    case sell, brandNew\n    static var allCases: [Route] { [.sell] }\n}\n' > "${rr}/ios/App/Features/Navigation/Route.swift"
+  if x=$(route_list_check "${rr}" 2>&1); then echo "  [错] App 里手写 allCases（var 的写法）：核对没报错"; fail=1
+  elif grep -qF -- "手写的 allCases（ios/App/Features/Navigation/Route.swift）" <<<"${x}"; then echo "  [对] App 里手写 allCases（var 的写法）→ 核对报错"
+  else echo "  [错] App 里手写 allCases（var 的写法）：报了错，但不是为这个原因：${x}"; fail=1; fi
   printf 'enum Route: String, CaseIterable {\n    case sell, brandNew\n}\n// ForEach(Route.allCases, id: \\.self)\n' > "${rr}/ios/App/Features/Navigation/Route.swift"
   if x=$(route_list_check "${rr}" 2>&1); then echo "  [对] App 里只是用到 allCases（没有手写）→ 核对不报错"
   else echo "  [错] App 里只是用到 allCases 却报了错：${x}"; fail=1; fi

@@ -103,7 +103,9 @@ check_ci server-ci 1
 check_ci ios-ci "$ios_needed"
 
 # ---- main 是否绿（ios 全量） ----
-# ios 工作流在 main 上只有 push / schedule / workflow_dispatch 三种触发，都是全量。取最新一轮没被取消的：
+# ios 工作流在 main 上只有 push / schedule / workflow_dispatch 三种触发，都是全量；12/9 起 push 那一轮在「同一份输入账上已经全量通过过、
+# 而且 main 上最近一轮跑完的全量是绿的」时跳过测试直接成功（scripts/ci/ios-fingerprint.sh 的 main_green，挑哪一轮用的是下面同一组筛选条件，
+# 改这里要一起改那边，那边的自检会核对）。main 是红的时候 push 那一轮不跳过，所以红不会被一轮没测过的 success 盖住。取最新一轮没被取消的：
 #   跑完了 → 看结论；
 #   还在跑、run_attempt > 1（有人对红的那轮点了 Re-run）→ 按红算，重跑期间不解锁；
 #   还在跑、第一次跑 → 看再早一轮跑完的；
