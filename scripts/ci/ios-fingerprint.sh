@@ -23,6 +23,7 @@
 #
 # 谁查账（--check 的规则）：
 #   pull_request、push 到 main  → 查。开关 on 且账上有 → skip=true；开关 dryrun → 只写「转正后会跳过」，skip=false。
+#       push 到 main 还要 main 上最近一轮跑完的全量是绿的才跳过（main 是红的时候，这一轮必须真跑，不能用一轮没测过的 success 把红盖住）。
 #   schedule（夜间）、workflow_dispatch（手动）→ 不跳过，永远照跑（夜间那轮专门用来发现环境变化和偶发）。
 #       开关不是 off 时也查一次账、写进摘要，只为多一个对账样本。
 #   开关 off → 不查账，skip=false。
@@ -142,6 +143,28 @@ changed_since() {
   rm -f "$old.now"
 }
 
+# main 上最近一轮跑完的全量是不是绿的。挑哪一轮和 scripts/merge-pr.sh 的红锁用同一个办法（自检核对两边的筛选条件一字不差）：
+# push / 夜间 / 手动三种触发里最新的一轮，不算被取消的；点过 Re-run 还没跑完的按红算。正在跑的这一轮自己是第一次跑、还没跑完，不在里面。
+# 绿 → 退出 0；不是绿、一轮都找不到、API 出错 → 输出原因，退出 1（调用方据此不跳过）。
+main_green() {
+  local repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" c
+  c=$(gh api "repos/$repo/actions/workflows/ios.yml/runs?branch=main&per_page=100" \
+    --jq '[.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")
+                         | select(.conclusion != "skipped")
+                         | select(.conclusion != "cancelled" or .run_attempt > 1)
+                         | select(.status == "completed" or .run_attempt > 1)]
+        | sort_by(.created_at) | last
+        | if . == null then "none" elif .status == "completed" then (.conclusion // "none") else "rerunning" end' 2>/dev/null) \
+    || { echo "查 main 最近一轮全量的 API 出错"; return 1; }
+  case "$c" in
+    success) return 0 ;;
+    none|"") echo "main 上找不到跑完的全量" ;;
+    rerunning) echo "main 上最近一轮全量在重跑" ;;
+    *) echo "main 上最近一轮跑完的全量不是绿的（${c}）" ;;
+  esac
+  return 1
+}
+
 # 这类触发查不查账
 consults() { # 事件 ref
   case "$1" in
@@ -178,6 +201,8 @@ check() {
     say "账上没有：${why}。这一轮照常跑。"
   elif ! consults "$event" "$ref"; then
     say "账上有：同一份输入已由 [run $hit]($url) 全量通过。这类触发（${event}）永远不跳过，照常跑。"
+  elif [ "$sw" = on ] && [ "$event" = push ] && ! why=$(main_green); then
+    say "账上有：同一份输入已由 [run $hit]($url) 全量通过。但${why}：**不跳过，这一轮照常跑**（main 是红的时候，要一轮真跑的全量才算修绿）。"
   elif [ "$sw" = on ]; then
     skip=true
     say "**跳过测试：同一份输入已由 [run $hit]($url) 全量通过。** 这一轮不建模拟器、不跑 xcodebuild，直接以成功结束。"
@@ -286,6 +311,9 @@ case "$path" in
   repos/o/r/actions/artifacts\?name=ios-full-pass-*)
     [ "${FAKE_FAIL:-}" = arts ] && { echo "HTTP 500" >&2; exit 1; }
     body="$FAKE_ARTS" ;;
+  repos/o/r/actions/workflows/ios.yml/runs\?branch=main\&per_page=100)
+    [ "${FAKE_FAIL:-}" = main ] && { echo "HTTP 500" >&2; exit 1; }
+    body="${FAKE_MAIN_RUNS:-}" ;;
   repos/o/r/actions/workflows/ios.yml/runs\?branch=*)
     [ "${FAKE_FAIL:-}" = list ] && { echo "HTTP 500" >&2; exit 1; }
     body="$FAKE_BRANCH_RUNS" ;;
@@ -448,7 +476,42 @@ FAKE
   }
   want "on + PR + 账上有 → 跳过" pull_request refs/pull/9/merge on true 11
   grep -q "跳过测试：同一份输入已由 \[run 11\](https://x/runs/N) 全量通过" "$d/sum.md" && ok "跳过时摘要里带被引用的 run 链接" || no "跳过时摘要里没有 run 链接"
-  want "on + push main + 账上有 → 跳过" push refs/heads/main on true 11
+  # main 上最近的全量：一条一条造，mr <触发> <状态> <结论> <第几次跑> <时间>
+  mr() { printf '{"event":"%s","status":"%s","conclusion":%s,"run_attempt":%s,"created_at":"%s"}' "$1" "$2" "$3" "$4" "$5"; }
+  mruns() { local IFS=,; FAKE_MAIN_RUNS="{\"workflow_runs\":[$*]}"; }
+  export FAKE_MAIN_RUNS
+  mruns "$(mr schedule completed '"success"' 1 2026-12-08T01:00:00Z)"
+  : > "$FAKE_LOG"; want "on + push main + 账上有 + main 最近一轮全量是绿的 → 跳过" push refs/heads/main on true 11
+  grep -qxF 'repos/o/r/actions/workflows/ios.yml/runs?branch=main&per_page=100' "$FAKE_LOG" && ok "push 到 main 要跳过之前查了 main 最近一轮全量" || no "push 到 main 跳过之前没有查 main"
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr schedule completed '"failure"' 1 2026-12-08T02:00:00Z)"
+  want "on + push main + 账上有 + main 最近一轮（夜间）是红的 → 不跳过" push refs/heads/main on false 11
+  grep -qF "main 上最近一轮跑完的全量不是绿的（failure）：**不跳过，这一轮照常跑**" "$d/sum.md" && ok "main 是红的时候摘要写明为什么不跳过" || no "main 是红的时候摘要没写原因"
+  grep -q "^去重记录：switch=on event=push fp=[0-9a-f]\{32\} hit=11 skip=false$" "$d/chk.err" && ok "main 是红的时候去重记录是 hit=11 skip=false" || no "main 是红的时候去重记录不对"
+  : > "$FAKE_LOG"; want "on + PR + 账上有 + main 是红的 → 照样跳过（PR 上的运行不解 main 的红锁）" pull_request refs/pull/9/merge on true 11
+  ! grep -q 'branch=main' "$FAKE_LOG" && ok "PR 上的运行不查 main" || no "PR 上的运行也查了 main"
+  mruns "$(mr schedule completed '"failure"' 1 2026-12-08T02:00:00Z)" "$(mr push completed '"success"' 1 2026-12-08T03:00:00Z)"
+  want "main 红过、之后已经有一轮跑完的绿 → 跳过" push refs/heads/main on true 11
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr schedule completed '"timed_out"' 1 2026-12-08T02:00:00Z)"
+  want "main 最近一轮超时 → 不跳过" push refs/heads/main on false 11
+  mruns "$(mr schedule completed '"failure"' 1 2026-12-08T02:00:00Z)" "$(mr push completed '"cancelled"' 1 2026-12-08T03:00:00Z)" "$(mr push in_progress null 1 2026-12-08T04:00:00Z)"
+  want "红的后面只有被取消的和正在跑的（这一轮自己）→ 还是看那轮红的，不跳过" push refs/heads/main on false 11
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr push in_progress null 1 2026-12-08T04:00:00Z)"
+  want "绿的后面只有正在跑的（这一轮自己）→ 跳过" push refs/heads/main on true 11
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)" "$(mr schedule in_progress null 2 2026-12-08T02:00:00Z)"
+  want "main 最近一轮在重跑（点过 Re-run）→ 不跳过" push refs/heads/main on false 11
+  mruns "$(mr pull_request completed '"success"' 1 2026-12-08T05:00:00Z)"
+  want "main 上一轮可用的全量都找不到 → 不跳过" push refs/heads/main on false 11
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)"
+  FAKE_FAIL=main want "查 main 的 API 出错 → 不跳过" push refs/heads/main on false 11
+  FAKE_MAIN_RUNS='不是 JSON' want "查 main 得到的不是 JSON → 不跳过" push refs/heads/main on false 11
+  mruns "$(mr push completed '"success"' 1 2026-12-08T01:00:00Z)"
+  # 挑 main 上哪一轮，和 merge-pr.sh 的红锁必须是同一个办法：四行筛选条件两边一字不差
+  local sel
+  for sel in '[.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")' '| select(.conclusion != "skipped")' \
+             '| select(.conclusion != "cancelled" or .run_attempt > 1)' '| select(.status == "completed" or .run_attempt > 1)]'; do
+    [ "$(grep -cF -- "$sel" "$SELF")" -ge 1 ] && [ "$(grep -cF -- "$sel" scripts/merge-pr.sh)" = 1 ] || { no "挑 main 上哪一轮的条件和 scripts/merge-pr.sh 不一样了：${sel}"; sel=""; break; }
+  done
+  [ -n "$sel" ] && ok "挑 main 上哪一轮全量：和 scripts/merge-pr.sh 的红锁是同一组筛选条件"
   want "on + 夜间 + 账上有 → 不跳过" schedule refs/heads/main on false 11
   want "on + 手动触发 + 账上有 → 不跳过" workflow_dispatch refs/heads/main on false 11
   want "on + push 到别的分支 + 账上有 → 不跳过" push refs/heads/other on false 11
@@ -496,27 +559,53 @@ FAKE
     && ok "记账的条件：success() + 全量 + 有指纹 + 这一轮没被跳过（原文一字不差）" || no "记账一步的 if 条件变了"
   # 指纹一步的输出一共用在 11 处，多一处少一处都要回来看：「记账」2 处（if 和产物名）、下面七步各 1 个跳过的 if、
   # 「度量」「偶发台账」各 1 处（只用来在被跳过时写一句说明）。别的步骤一旦看 skip / hit_run，就可能少跑东西。
-  local sk="        if: steps.fp.outputs.skip != 'true'" n_if=0 n_env=0
+  # 跳过只有一种写法：指纹一步自己成功（outcome）而且 skip 等于 'true' 才不跑。指纹一步出错、超时（哪怕 skip=true 已经写出去）、没输出，七步照常跑
+  local skc="steps.fp.outcome == 'success' && steps.fp.outputs.skip == 'true'" n_if=0 n_env=0
+  local sk="        if: \${{ !(${skc}) }}"
+  # 指纹一步：id 是 fp、全文件只有这一个 id: fp；这一步里只有脚本那一条命令在写 \$GITHUB_OUTPUT（别的命令先写了 skip=true、脚本又中途失败，就会留下一个假的 skip）
+  [ "$(grep -cxF '        id: fp' <<<"$fps")" = 1 ] && [ "$(grep -cE '^ +id: *fp *(#.*)?$' "$w")" = 1 ] && ok "「输入指纹和账」一步的 id 是 fp，全文件只有这一个" || no "id: fp 不在「输入指纹和账」一步上，或者不止一个"
+  [ "$(grep -c 'GITHUB_OUTPUT' <<<"$(grep -v '^ *#' <<<"$fps")")" = 1 ] && [ "$(awk 'on { n++ } /^        run: \|$/ { on = 1 } END { print n + 0 }' <<<"$fps")" = 2 ] \
+    && ok "指纹一步的脚本只有一条命令（两行），只有它在写 \$GITHUB_OUTPUT" || no "指纹一步的脚本多了别的命令，或者不止一处写 \$GITHUB_OUTPUT"
+  # 换一种写法（steps['fp']、steps[\"fp\"]）下面的计数数不到，所以整个工作流不许用方括号取步骤
+  ! grep -v '^ *#' "$w" | grep -q 'steps\[' && ok "工作流里没有用方括号取步骤输出的写法（steps['…']）" || no "工作流里出现了 steps[…] 的写法（下面的计数数不到它）"
   [ "$(grep -c 'steps\.fp\.outputs\.' "$w")" = 11 ] && [ "$(grep -c 'steps\.fp\.outputs\.' <<<"$rec")" = 2 ] && ! grep -q 'steps\.fp\.' <<<"$(grep -v 'steps\.fp\.outputs\.' "$w")" \
     && ok "指纹一步的输出一共用在 11 处（记账 2、七步的跳过条件、度量和偶发台账各 1）" || no "用到指纹一步输出的地方不是 11 处（多了少了都可能少跑东西）"
-  # 跳过只有一种写法，只认 skip 等于 'true'：指纹一步出错、超时、没输出时 skip 是空的，七步照常跑
-  n_if=$(grep -c "steps\.fp\.outputs\.skip != 'true'" "$w"); n_env=$(grep -cxF '          DEDUP_SKIP: ${{ steps.fp.outputs.skip }}' "$w")
-  [ "$n_if" = 8 ] && [ "$n_env" = 2 ] && [ "$(grep -c 'steps\.fp\.outputs\.skip' "$w")" = 10 ] && ! grep -q "steps\.fp\.outputs\.hit_run" "$w" \
-    && ok "看 skip 的写法只有「!= 'true'」（8 处 if）和传给两段说明的环境变量（2 处）；没有步骤看 hit_run" || no "工作流里看 skip 的写法变了（${n_if} 处 if、${n_env} 处环境变量）"
+  n_if=$(grep -cF -- "if: \${{ !(${skc})" "$w"); n_env=$(grep -cxF -- "          DEDUP_SKIP: \${{ ${skc} }}" "$w")
+  [ "$n_if" = 7 ] && [ "$n_env" = 2 ] && [ "$(grep -cF -- "$skc" "$w")" = 9 ] && [ "$(grep -c 'steps\.fp\.outputs\.skip' "$w")" = 10 ] && [ "$(grep -c 'steps\.fp\.outcome' "$w")" = 9 ] \
+    && ! grep -q "steps\.fp\.outputs\.hit_run\|steps\.fp\.conclusion" "$w" \
+    && ok "看 skip 的地方：七步的 if 和两段说明的环境变量都是「指纹一步成功 && skip == 'true'」这一种写法，另加记账的 if；没有步骤看 hit_run" || no "工作流里看 skip 的写法变了（${n_if} 处 if、${n_env} 处环境变量）"
   for x in "xcodegen" "建本次专用模拟器" "先启动模拟器" "xcodebuild test" "Release 构建检查" "Beta 构建检查"; do
     x=$(step "$x"); f2=$(sed -n '1s/^      - name: //p' <<<"$x")
     [ "$(grep -c '^        if:' <<<"$x")" = 1 ] && [ "$(sed -n 2p <<<"$x")" = "$sk" ] && ok "「${f2}」一步：只有一个 if，就是「没被跳过」" || no "「${f2}」一步的 if 不是正好一个「没被跳过」"
   done
   x=$(step "选测：核对选中的 UI 测试真的跑了")
-  [ "$(grep -c '^        if:' <<<"$x")" = 1 ] && [ "$(sed -n 2p <<<"$x")" = "${sk} && steps.pick.outputs.mode == 'select'" ] && ok "「核对选中的测试」一步：没被跳过、而且是选测时才跑" || no "「核对选中的测试」一步的 if 变了"
+  [ "$(grep -c '^        if:' <<<"$x")" = 1 ] && [ "$(sed -n 2p <<<"$x")" = "        if: \${{ !(${skc}) && steps.pick.outputs.mode == 'select' }}" ] && ok "「核对选中的测试」一步：没被跳过、而且是选测时才跑" || no "「核对选中的测试」一步的 if 变了"
   # 被跳过时清理一步照样能过：没有 UDID 时 sim-destroy.sh 直接退出 0
   x=$("$BASH" ios/scripts/sim-destroy.sh "" 2>&1) && grep -qF "没有 UDID" <<<"$x" && ok "没建模拟器时（被跳过的那一轮）清理脚本退出 0" || no "没有 UDID 时清理脚本出错"
   # 度量、偶发台账在被跳过时写一句说明就结束，不去读上一轮可能留下的日志
+  # 把这两步的脚本真跑一遍（假的 ios-summary.sh / ios-flaky.sh，只记「被调了」）：被跳过时不许调脚本、不许读日志，退出 0；没被跳过时照旧调
+  local rs="$d/runstep" rc called
   for x in "度量" "偶发台账"; do
-    x=$(step "$x"); f2=$(sed -n '1s/^      - name: \([^（]*\).*/\1/p' <<<"$x")
-    grep -qxF '          if [ "$DEDUP_SKIP" = true ]; then' <<<"$x" && grep -qxF '        if: always()' <<<"$x" && grep -qxF '        continue-on-error: true' <<<"$x" \
-      && ok "「${f2}」一步：被跳过时只写一句说明" || no "「${f2}」一步没有处理被跳过的情况"
+    f2="$x"; x=$(step "$x")
+    grep -qxF '        if: always()' <<<"$x" && grep -qxF '        continue-on-error: true' <<<"$x" && ok "「${f2}」一步：总是跑、出错不影响红绿" || no "「${f2}」一步缺 always() 或 continue-on-error"
+    rm -rf "$rs"; mkdir -p "$rs/scripts/ci"
+    printf '#!/usr/bin/env bash\necho called >> "%s/called"\necho 假脚本的输出\n' "$rs" > "$rs/scripts/ci/ios-summary.sh"
+    cp "$rs/scripts/ci/ios-summary.sh" "$rs/scripts/ci/ios-flaky.sh"; chmod +x "$rs/scripts/ci/"*.sh
+    # 取 run: | 后面的脚本，去掉 10 格缩进；脚本里不许有 ${{ }}（值都经环境变量传）
+    awk 'on && /^      - / { exit } on { sub(/^          /, ""); print } /^        run: \|$/ { on = 1 }' <<<"$x" | sed 's/\${{ steps\.pick\.outputs\.mode }}/full/' > "$rs/run.sh"
+    [ -s "$rs/run.sh" ] && ! grep -qF '${{' "$rs/run.sh" || { no "「${f2}」一步的脚本取不出来，或里面还有没处理的 \${{ }}"; continue; }
+    echo "上一轮留下的日志" > "$rs/xcodebuild.log"
+    runit() { ( cd "$rs" && rm -f called sum.md && DEDUP_SKIP="$1" RUNNER_TEMP="$rs" GITHUB_STEP_SUMMARY="$rs/sum.md" PHASES="$rs/phases.txt" FLAKY_ISSUE=1 RUN_URL=u WHERE=w "$BASH" -e run.sh > out.txt 2>&1 ); }
+    rc=0; runit true || rc=$?
+    [ $rc -eq 0 ] && [ ! -e "$rs/called" ] && grep -qF "这一轮没有跑测试" "$rs/sum.md" 2>/dev/null \
+      && ok "「${f2}」一步真跑一遍：被跳过时退出 0、不调脚本（不读上一轮留下的日志）、摘要里写一句说明" || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
+    for called in false ""; do
+      rc=0; runit "$called" || rc=$?
+      [ $rc -eq 0 ] && [ "$(wc -l < "$rs/called" 2>/dev/null | tr -d ' ')" = 1 ] && grep -qF "假脚本的输出" "$rs/sum.md" 2>/dev/null \
+        && ok "「${f2}」一步真跑一遍：没被跳过（DEDUP_SKIP=「${called}」）时照旧调脚本、输出进摘要" || no "「${f2}」一步在没被跳过（DEDUP_SKIP=「${called}」）时没有照旧调脚本（退出码 ${rc}）"
+    done
   done
+  rm -rf "$rs"
   [ "$(tail -1 <<<"$fps")" = '            --entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"' ] \
     && ok "指纹一步的结果写进 \$GITHUB_OUTPUT（不然永远记不上账，空跑攒不出样本）" || no "指纹一步的最后一行变了（结果没有写进 \$GITHUB_OUTPUT？）"
   grep -qE '^        timeout-minutes: [1-5]( |$)' <<<"$fps" && grep -qE '^        timeout-minutes: [1-9]$' <<<"$rec" && ok "指纹、记账两步都有分钟级的超时（卡住不会拖到整轮超时）" || no "指纹或记账一步没有超时"
