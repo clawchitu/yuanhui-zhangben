@@ -602,6 +602,15 @@ FAKE
     rm -rf "$rs"; mkdir -p "$rs/scripts/ci"
     printf '#!/usr/bin/env bash\necho called >> "%s/called"\necho 假脚本的输出\n' "$rs" > "$rs/scripts/ci/ios-summary.sh"
     cp "$rs/scripts/ci/ios-summary.sh" "$rs/scripts/ci/ios-flaky.sh"; chmod +x "$rs/scripts/ci/"*.sh
+    # 这一步的写法只许是这样：步骤里的键都在白名单里（不许 shell:、不许别的键），env 里只有列出来的变量（不许 BASH_ENV 之类），
+    # run: 只有一个、就写成「run: |」、而且是最后一个键。不然下面取出来的脚本可能不是 GitHub 真正执行的那段（引号多行字符串里藏一行假的 run: | 之类）
+    local hdr bad_hdr
+    hdr=$(awk '/^        run: \|$/ { exit } NR > 1 { print }' <<<"$x")
+    bad_hdr=$(grep -vxE '        (if: always\(\)|continue-on-error: true|working-directory: \.|timeout-minutes: [0-9]+|env:)|          (DEDUP_SKIP|GH_TOKEN|FLAKY_ISSUE|RUN_URL|WHERE): .*' <<<"$hdr" || true)
+    [ "$(grep -c '^        run:' <<<"$x")" = 1 ] && grep -qxF '        run: |' <<<"$x" && [ -z "$bad_hdr" ] \
+      && [ -z "$(awk 'on && /^        [^ ]/ { print } /^        run: \|$/ { on = 1 }' <<<"$x")" ] \
+      && ok "「${f2}」一步：键都在白名单里、env 只有列出的变量、只有一个 run: |、而且是最后一个键" \
+      || no "「${f2}」一步的写法超出了白名单（多了键或 env 变量、run: 不止一个或不是「run: |」、run: 后面还有键）：$(printf '%s' "$bad_hdr" | head -3 | tr '\n' '|')"
     # 取 run: | 后面的脚本，去掉 10 格缩进；脚本里不许有 ${{ }}（值都经环境变量传）
     awk 'on && /^      - / { exit } on { sub(/^          /, ""); print } /^        run: \|$/ { on = 1 }' <<<"$x" | sed 's/\${{ steps\.pick\.outputs\.mode }}/full/' > "$rs/run.sh"
     [ -s "$rs/run.sh" ] && ! grep -qF '${{' "$rs/run.sh" || { no "「${f2}」一步的脚本取不出来，或里面还有没处理的 \${{ }}"; continue; }
@@ -627,7 +636,7 @@ fi' ;;
     rc=0; runit true || rc=$?
     [ $rc -eq 0 ] && [ ! -e "$rs/called" ] && grep -qF "这一轮没有跑测试" "$rs/sum.md" 2>/dev/null && ! grep -qF "$mark" "$rs/sum.md" "$rs/out.txt" \
       && ok "「${f2}」一步真跑一遍：被跳过时退出 0、不调脚本、上一轮日志的内容没进输出和摘要、摘要里写一句说明" \
-      || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
+      || no "「${f2}」一步在被跳过时：退出码 ${rc}，$([ -e "$rs/called" ] && echo 调了脚本 || echo 没调脚本)，$(grep -qF "$mark" "$rs/sum.md" "$rs/out.txt" 2>/dev/null && echo 上一轮日志的内容进了输出或摘要 || echo 日志内容没漏出来)，摘要「$(cat "$rs/sum.md" 2>/dev/null)」"
     for called in false ""; do
       rc=0; runit "$called" || rc=$?
       [ $rc -eq 0 ] && [ "$(wc -l < "$rs/called" 2>/dev/null | tr -d ' ')" = 1 ] && grep -qF "假脚本的输出" "$rs/sum.md" 2>/dev/null \
