@@ -1,6 +1,7 @@
 // S09：演示小店 —— 种子内容、每日重置（与种子逐表一致、有人在用就顺延、跨过重置的手机丢弃 outbox、恢复审核号）、
 // 重置与同步并发、演示登录在注销申请中的响应、createDevice 没拿账号锁就失败（§14 T1）。全部连真实 Postgres，时钟可拨。
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sql } from "kysely";
 import { createTestDb, databaseUrl, type TestDb } from "./helpers/db.ts";
@@ -67,7 +68,7 @@ describe("种子数据", () => {
     for (const p of products) {
       expect(p.name).not.toMatch(/烟|酒|啤|茅台|雪茄|打火机|火柴|槟榔|中华/); // 烟草、酒、打火机一类（中华也是烟的牌子）都不放
       // 不用真实品牌名（负责人 12/9「都改」：审核员和商店截图看到的都是通用名）
-      expect(p.name).not.toMatch(/可口|可乐可|雪碧|农夫|康师傅|统一|美汁源|红牛|蒙牛|伊利|雀巢|乐事|奥利奥|桃李|双汇|绿箭|大白兔|洽洽|德芙|旺旺|清风|维达|云南白药|高露洁|舒肤佳|海飞丝|南孚/);
+      expect(p.name).not.toMatch(/可口|雪碧|农夫|康师傅|统一|美汁源|红牛|蒙牛|伊利|雀巢|乐事|奥利奥|桃李|双汇|绿箭|大白兔|洽洽|德芙|旺旺|清风|维达|云南白药|高露洁|舒肤佳|海飞丝|南孚/);
       expect([p.image_ver, p.image_key]).toEqual([0, null]);
     }
     const store = await db.selectFrom("stores").selectAll().where("id", "=", d.storeId).executeTakeFirstOrThrow();
@@ -99,6 +100,40 @@ describe("种子数据", () => {
     const ops = await db.selectFrom("ops").select(["status", "device_id"]).where("store_id", "=", d.storeId).execute();
     expect(new Set(ops.map((o) => o.status))).toEqual(new Set(["applied"]));
     expect(new Set(ops.map((o) => o.device_id))).toEqual(new Set([seedId(d.storeId, "device:seed")]));
+  });
+
+  it("审核用条码页（deploy/site/review-barcodes.html）上每个码都对得上种好的演示店：码在店里、名称以商品名开头；新商品码只在演示目录里", async () => {
+    const clock = new TestClock(T0);
+    const d = await newDemo(clock);
+    const html = readFileSync(new URL("../../deploy/site/review-barcodes.html", import.meta.url), "utf8");
+    const labels = [...html.matchAll(/aria-label="EAN-13 (\d{13}) ([^"]+)"/g)].map((m) => ({ code: m[1]!, name: m[2]! }));
+    expect(labels.length).toBeGreaterThanOrEqual(10);
+    const rows = await tdb.kysely
+      .selectFrom("product_barcodes as b")
+      .innerJoin("products as p", (j) => j.onRef("p.store_id", "=", "b.store_id").onRef("p.id", "=", "b.product_id"))
+      .select(["b.barcode", "p.name"])
+      .where("b.store_id", "=", d.storeId)
+      .execute();
+    const inStore = new Map(rows.map((r) => [r.barcode, r.name]));
+    for (const l of labels) {
+      const cat = DEMO_CATALOG[l.code];
+      if (cat) {
+        expect(inStore.has(l.code), l.code).toBe(false);
+        expect(l.name.startsWith(cat.name), `${l.code} ${l.name}`).toBe(true);
+      } else {
+        expect(inStore.has(l.code), `${l.code} 不在演示店里`).toBe(true);
+        expect(l.name.startsWith(inStore.get(l.code)!), `${l.code}：页面「${l.name}」、店里「${inStore.get(l.code)}」`).toBe(true);
+      }
+    }
+    // Review Notes（docs/appstore/submission.md 4.1）里写死的码和商品：改种子顺序或名称要同步改那里和审核 PDF
+    expect(inStore.get("2100000000036")).toBe("矿泉水 550ml");
+    expect(inStore.get("2100000000111")).toBe("红烧牛肉面 桶装");
+    expect(inStore.get("2100000090013")).toBe("可乐 330ml");
+    expect(inStore.get("2100000090020")).toBe("散装辣条");
+    expect(DEMO_CATALOG["2000000000015"]?.name).toBe("演示可乐");
+    // 12/9 打火机换成垃圾袋时沿用原来的码，别的码都不动（条码页、审核 PDF 上的码不用改）
+    const trash = await tdb.kysely.selectFrom("product_barcodes").select("barcode").where("store_id", "=", d.storeId).where("product_id", "=", seedId(d.storeId, "product:trashbag")).executeTakeFirstOrThrow();
+    expect(trash.barcode).toBe("2100000000289");
   });
 
   it("北京时间 16:00：nextResetAfter 取下一个 16:00（不含当下）", () => {

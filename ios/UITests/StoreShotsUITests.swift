@@ -89,6 +89,10 @@ final class StoreShotsUITests: XCTestCase {
     func testReviewWalkthrough() throws {
         // 走查用审核号的账号密码登录（Review Notes 的第 2 种）；「看看演示」那条由 testStoreShots 走
         let user = try XCTUnwrap(env["YH_SHOTS_USER"]), password = try XCTUnwrap(env["YH_SHOTS_PASSWORD"])
+        // 第 3 步要「今天」里还有种子的卖出（种子当天两笔在建店前 3 小时、3.5 小时，seed.ts at(0, 3)）：北京时间 03:30 前跑它们落在昨天（留 10 分钟建店的余量）
+        var bj = Calendar(identifier: .gregorian); bj.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = bj.dateComponents([.hour, .minute], from: Date())
+        try XCTSkipIf((now.hour ?? 0) * 60 + (now.minute ?? 0) < 3 * 60 + 40, "北京时间 03:40 以后再跑（种子当天的卖出还没落到今天）")
         var app = open([], fresh: true)
         XCTAssertTrue(el(app, "page.login").waitForExistence(timeout: 30))
         let u = app.textFields["login.username"]
