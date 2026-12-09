@@ -12,16 +12,21 @@
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
 
-# 只清本脚本产出的文件（00-…/w01-… 的 .png、.tree.txt），输出目录里别的东西一律不动
+# 只清本脚本产出的文件（固定的这些名字），输出目录里别的东西一律不动
+SHOTS=(00-login 01-home 02-sell 03-stockIn 04-reports 05-records 06-products 07-expiry 08-count 09-settings
+       w01-sell w02-undo w03-reports w04-records w05-stock w06-delete)
 clear_shots() {
-  find "$1" -maxdepth 1 -type f \( -name '[0-9][0-9]-*.png' -o -name '[0-9][0-9]-*.tree.txt' -o -name 'w[0-9][0-9]-*.png' -o -name 'w[0-9][0-9]-*.tree.txt' \) -delete
+  local n
+  for n in "${SHOTS[@]}"; do rm -f "$1/$n.png" "$1/$n.tree.txt"; done
+  rm -f "$1/02-sell-cam.png"
 }
 if [[ "${1:-}" == "--self-test" ]]; then
   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-  touch "$d/keep.md" "$d/README.png" "$d/01-home.png" "$d/01-home.tree.txt" "$d/w03-reports.png"; mkdir "$d/sub"; touch "$d/sub/02-sell.png"
+  touch "$d/keep.md" "$d/README.png" "$d/99-family.png" "$d/01-home-old.png" "$d/w07-mine.png" \
+        "$d/01-home.png" "$d/01-home.tree.txt" "$d/02-sell-cam.png" "$d/w03-reports.png"; mkdir "$d/sub"; touch "$d/sub/02-sell.png"
   clear_shots "$d"
   left=$(cd "$d" && find . -type f | LC_ALL=C sort | tr '\n' ' ')
-  [[ "$left" == "./README.png ./keep.md ./sub/02-sell.png " ]] && { echo "自检通过"; exit 0; } || { echo "自检失败：剩下 $left"; exit 1; }
+  [[ "$left" == "./01-home-old.png ./99-family.png ./README.png ./keep.md ./sub/02-sell.png ./w07-mine.png " ]] && { echo "自检通过"; exit 0; } || { echo "自检失败：剩下 $left"; exit 1; }
 fi
 udid="${1:?需要模拟器 UDID}"; out="${2:?需要输出目录}"
 mkdir -p "${out}"; out=$(cd "${out}" && pwd)   # 下面会 cd 到 server/，相对路径要先转成绝对路径
@@ -83,7 +88,7 @@ set +e
 set -e
 grep -q "passed" "${work}/result" || { log "用例没通过"; exit 1; }
 [[ "${TEST}" == testStoreShots ]] || exit 0
-n=$(find "${out}" -maxdepth 1 -name "*.png" | wc -l | tr -d ' ')
+n=0; for x in "${SHOTS[@]:0:10}"; do [[ -f "${out}/${x}.png" ]] && n=$((n + 1)); done
 log "截了 ${n} 张（应为 10）"
 [[ "${n}" == 10 ]] || exit 1
 # 要 Pillow（pip3 install --user pillow）

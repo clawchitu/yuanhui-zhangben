@@ -125,7 +125,7 @@ final class StoreShotsUITests: XCTestCase {
         el(app, "home.undo").tap()
         XCTAssertTrue(el(app, "undo.sheet").waitForExistence(timeout: 10))
         try save(app, "w02-undo")
-        XCTAssertTrue(el(app, "undo.all").exists, "撤销整笔的按钮")
+        XCTAssertEqual(el(app, "undo.all").label, "整笔都撤销", "Review Notes 写的按钮（两样商品的单子）")
         el(app, "undo.all").tap()
         sleep(3)
         app.terminate()
@@ -133,12 +133,19 @@ final class StoreShotsUITests: XCTestCase {
         // 3. 看账：首页「看账」→「记了 N 笔」→ 记的账（刚才那笔标为已撤销）
         app = home()
         el(app, "home.reports").tap()
-        XCTAssertTrue(el(app, "reports.records").waitForExistence(timeout: 15))
+        // 「记的账」链接也叫 reports.records：按 Review Notes 的文字「记了 N 笔」找
+        let count = app.buttons.matching(NSPredicate(format: "identifier == 'reports.records' AND label BEGINSWITH '记了'")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 15), "看账里的「记了 N 笔」")
         try save(app, "w03-reports")
-        el(app, "reports.records").tap()
-        XCTAssertTrue(el(app, "records.card.0").waitForExistence(timeout: 10))
-        XCTAssertTrue(el(app, "records.voided").waitForExistence(timeout: 10), "撤销了的那笔在记的账里标出来")
-        XCTAssertTrue(el(app, "records.undo").exists, "别的卡片上有「撤销」")
+        count.tap()
+        XCTAssertTrue(el(app, "records.tab.today").waitForExistence(timeout: 10))
+        XCTAssertTrue(el(app, "records.tab.today").isSelected, "开在「今天」")
+        // 最新的一张（card.0）就是刚才那笔 ¥6.50，标「已撤销」（种子里撤销的那笔在昨天，不在这一页）
+        let card = el(app, "records.card.0")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertEqual(card.descendants(matching: .any)["records.amount"].firstMatch.label, "6.50 元")
+        XCTAssertEqual(card.descendants(matching: .any)["records.voided"].firstMatch.label, "已撤销")
+        XCTAssertEqual(el(app, "records.card.1").descendants(matching: .any)["records.undo"].firstMatch.label, "撤销", "别的单子上有「撤销」")
         try save(app, "w04-records")
         app.terminate()
 
