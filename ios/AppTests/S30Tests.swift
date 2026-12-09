@@ -44,7 +44,7 @@ final class S30Tests: XCTestCase {
     }
 
     /// 提审的是 App Store Connect 里的「1.0」版本：构建的版本号对不上，ASC 不让选这个构建（docs/appstore/submission.md 清单第 7 步）。
-    /// build 号（CFBundleVersion）在 archive 时按北京时间 MMDDHHmm 覆盖，这里只要求是纯数字。
+    /// build 号（CFBundleVersion）在 archive 时用 ios/scripts/build-number.py（北京时间 YYDDDHHmm）覆盖，格式由 server/test/build-number.test.ts 管；这里只要求是纯数字。
     func testMarketingVersionMatchesStoreVersion() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual(info["CFBundleShortVersionString"] as? String, "1.0")
