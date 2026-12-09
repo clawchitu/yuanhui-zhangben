@@ -313,7 +313,7 @@ FAKE
   rm -rf "$x"
   [ "$(grep -v '^[[:space:]]*#' "$w" | grep -c -- '-test-iterations\|-retry-tests\|-run-tests-until-failure\|-test-repetition')" = 1 ] && ok "工作流里只有这一处重跑参数" || no "工作流里别处还有重跑参数"
   grep -qxF '          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"' <<<"$s" && ok "判红绿的那一行还在（两次都红仍然是红）" || no "xcodebuild test 判红绿的那一行变了"
-  [ -z "$(awk '/^        (if|continue-on-error):/' <<<"$s")" ] && ok "「xcodebuild test」一步没有 if、没有 continue-on-error" || no "「xcodebuild test」一步被加了 if 或 continue-on-error"
+  [ "$(awk '/^        (if|continue-on-error):/' <<<"$s")" = "        if: steps.fp.outputs.skip != 'true'" ] && ok "「xcodebuild test」一步只有「同一份输入测过就跳过」这一个 if，没有 continue-on-error" || no "「xcodebuild test」一步的 if 变了，或被加了 continue-on-error"
   s=$(step "偶发台账")
   [ -n "$s" ] && grep -qxF '        if: always()' <<<"$s" && grep -qxF '        continue-on-error: true' <<<"$s" && grep -qE '^        timeout-minutes: [0-9]+$' <<<"$s" \
     && ok "「偶发台账」一步：总是跑、出错不影响红绿、有超时" || no "「偶发台账」一步缺 always() / continue-on-error / 超时"

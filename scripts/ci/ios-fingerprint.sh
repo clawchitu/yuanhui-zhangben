@@ -494,9 +494,29 @@ FAKE
   # 什么时候往账上写：只在全量、前面每一步都成功、指纹算出来了的时候。这一行写错（比如选测也记、失败也记）将来就是漏测
   grep -qxF "        if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != '' && steps.fp.outputs.skip != 'true'" <<<"$rec" \
     && ok "记账的条件：success() + 全量 + 有指纹 + 这一轮没被跳过（原文一字不差）" || no "记账一步的 if 条件变了"
-  # 指纹一步的输出只许「记账」一步用（if 和产物名两处）。别的步骤一旦看 skip / hit_run，就可能少跑东西：那是转正 PR 的事，到时候这里要一起改
-  [ "$(grep -c 'steps\.fp\.outputs\.' "$w")" = 2 ] && [ "$(grep -c 'steps\.fp\.outputs\.' <<<"$rec")" = 2 ] && ! grep -q 'steps\.fp\.' <<<"$(grep -v 'steps\.fp\.outputs\.' "$w")" \
-    && ok "指纹一步的输出只有「记账」一步在用（没有别的步骤看 skip / hit_run，不会少跑东西）" || no "有别的步骤用了指纹一步的输出（或记账一步里的用法变了）"
+  # 指纹一步的输出一共用在 11 处，多一处少一处都要回来看：「记账」2 处（if 和产物名）、下面七步各 1 个跳过的 if、
+  # 「度量」「偶发台账」各 1 处（只用来在被跳过时写一句说明）。别的步骤一旦看 skip / hit_run，就可能少跑东西。
+  local sk="        if: steps.fp.outputs.skip != 'true'" n_if=0 n_env=0
+  [ "$(grep -c 'steps\.fp\.outputs\.' "$w")" = 11 ] && [ "$(grep -c 'steps\.fp\.outputs\.' <<<"$rec")" = 2 ] && ! grep -q 'steps\.fp\.' <<<"$(grep -v 'steps\.fp\.outputs\.' "$w")" \
+    && ok "指纹一步的输出一共用在 11 处（记账 2、七步的跳过条件、度量和偶发台账各 1）" || no "用到指纹一步输出的地方不是 11 处（多了少了都可能少跑东西）"
+  # 跳过只有一种写法，只认 skip 等于 'true'：指纹一步出错、超时、没输出时 skip 是空的，七步照常跑
+  n_if=$(grep -c "steps\.fp\.outputs\.skip != 'true'" "$w"); n_env=$(grep -cxF '          DEDUP_SKIP: ${{ steps.fp.outputs.skip }}' "$w")
+  [ "$n_if" = 8 ] && [ "$n_env" = 2 ] && [ "$(grep -c 'steps\.fp\.outputs\.skip' "$w")" = 10 ] && ! grep -q "steps\.fp\.outputs\.hit_run" "$w" \
+    && ok "看 skip 的写法只有「!= 'true'」（8 处 if）和传给两段说明的环境变量（2 处）；没有步骤看 hit_run" || no "工作流里看 skip 的写法变了（${n_if} 处 if、${n_env} 处环境变量）"
+  for x in "xcodegen" "建本次专用模拟器" "先启动模拟器" "xcodebuild test" "Release 构建检查" "Beta 构建检查"; do
+    x=$(step "$x"); f2=$(sed -n '1s/^      - name: //p' <<<"$x")
+    [ "$(grep -c '^        if:' <<<"$x")" = 1 ] && [ "$(sed -n 2p <<<"$x")" = "$sk" ] && ok "「${f2}」一步：只有一个 if，就是「没被跳过」" || no "「${f2}」一步的 if 不是正好一个「没被跳过」"
+  done
+  x=$(step "选测：核对选中的 UI 测试真的跑了")
+  [ "$(grep -c '^        if:' <<<"$x")" = 1 ] && [ "$(sed -n 2p <<<"$x")" = "${sk} && steps.pick.outputs.mode == 'select'" ] && ok "「核对选中的测试」一步：没被跳过、而且是选测时才跑" || no "「核对选中的测试」一步的 if 变了"
+  # 被跳过时清理一步照样能过：没有 UDID 时 sim-destroy.sh 直接退出 0
+  x=$("$BASH" ios/scripts/sim-destroy.sh "" 2>&1) && grep -qF "没有 UDID" <<<"$x" && ok "没建模拟器时（被跳过的那一轮）清理脚本退出 0" || no "没有 UDID 时清理脚本出错"
+  # 度量、偶发台账在被跳过时写一句说明就结束，不去读上一轮可能留下的日志
+  for x in "度量" "偶发台账"; do
+    x=$(step "$x"); f2=$(sed -n '1s/^      - name: \([^（]*\).*/\1/p' <<<"$x")
+    grep -qxF '          if [ "$DEDUP_SKIP" = true ]; then' <<<"$x" && grep -qxF '        if: always()' <<<"$x" && grep -qxF '        continue-on-error: true' <<<"$x" \
+      && ok "「${f2}」一步：被跳过时只写一句说明" || no "「${f2}」一步没有处理被跳过的情况"
+  done
   [ "$(tail -1 <<<"$fps")" = '            --entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"' ] \
     && ok "指纹一步的结果写进 \$GITHUB_OUTPUT（不然永远记不上账，空跑攒不出样本）" || no "指纹一步的最后一行变了（结果没有写进 \$GITHUB_OUTPUT？）"
   grep -qE '^        timeout-minutes: [1-5]( |$)' <<<"$fps" && grep -qE '^        timeout-minutes: [1-9]$' <<<"$rec" && ok "指纹、记账两步都有分钟级的超时（卡住不会拖到整轮超时）" || no "指纹或记账一步没有超时"
@@ -518,12 +538,11 @@ FAKE
     && [ "$l_x" -lt "$l_rel" ] && [ "$l_rel" -lt "$l_beta" ] && [ "$l_beta" -lt "$l_rec" ] && [ "$l_rec" -lt "$l_clean" ] \
     && ok "记账排在 xcodebuild test、Release 检查、Beta 检查之后，清理之前" || no "记账一步的位置不对"
   [ -n "$l_fp" ] && [ -n "$l_gen" ] && [ "$l_fp" -lt "$l_gen" ] && ok "指纹在 xcodegen 之前算（工作区还是干净的检出）" || no "指纹一步不在 xcodegen 之前"
-  # 三道检查必须真的跑、真的能红：没有 if（不会被条件跳过）、没有 continue-on-error、没有 always()，判红绿的那条命令还在。
+  # 三道检查必须真的跑、真的能红：if 只有「没被跳过」那一个（上面核对过）、没有 continue-on-error、没有 always()，判红绿的那条命令还在。
   # 少了任何一样，一轮「全量」就可能没测全却 success，然后被记上账
   for x in "xcodegen" "建本次专用模拟器" "先启动模拟器" "xcodebuild test" "Release 构建检查" "Beta 构建检查"; do
     x=$(step "$x"); f2=$(sed -n '1s/^      - name: //p' <<<"$x")
     [ -n "$x" ] || { no "工作流里找不到这一步"; continue; }
-    grep -q '^        if:' <<<"$x" && no "「${f2}」一步带了 if（可能被跳过）" || ok "「${f2}」一步没有 if，每轮都跑"
     grep -q "continue-on-error\|always()" <<<"$x" && no "「${f2}」一步带了 continue-on-error 或 always()" || ok "「${f2}」一步失败会让记账的 success() 为假"
   done
   x=$(step "xcodebuild test")

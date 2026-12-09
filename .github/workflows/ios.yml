@@ -5,7 +5,8 @@ name: ios
 #       规则在 scripts/ci/ios-test-map.txt，选测脚本 scripts/ci/ios-select-tests.sh。
 #   push 到 main、每晚北京时间 03:00（schedule）、手动触发（workflow_dispatch）：全量。
 #       main 上同一时间只跑一轮，正在跑的跑完，排队的只留最新一个。main 最新一轮完成的全量是红的，scripts/merge-pr.sh 拒绝合并。
-# 每轮开头算「输入指纹」，全量通过后记账（运行产物 ios-full-pass-<指纹>）；现在是空跑，只记录不跳过（见「输入指纹和账」一步）。
+# 每轮开头算「输入指纹」，全量通过后记账（运行产物 ios-full-pass-<指纹>）。PR 和 push 到 main：同一份输入账上已经全量通过过，
+#   这一轮就不建模拟器、不跑测试，直接成功（摘要里写着引用的是哪一轮）。夜间和手动触发永远照跑。见「输入指纹和账」一步。
 # 只在 ios/、contracts/（ShopCore 的测试读契约和向量）、选测规则或本工作流改动时触发（偏差说明见 docs/process-deviations.md）。
 # PR 上没触发时 scripts/merge-pr.sh 把它当作「不需要」，不会卡合并。
 on:
@@ -39,7 +40,7 @@ jobs:
   ios-ci:
     name: ios-ci
     runs-on: [self-hosted, macOS, yuanhui]
-    # 上限 100 分钟。12/8 实测全量 86–89 分钟（界面测试 83 分钟），余量只剩 11–14 分钟；PR 选测 19–47 分钟。
+    # 上限 100 分钟。12/9 实测全量 90.5–92.3 分钟（界面测试 84–85 分钟），余量只剩 8–9 分钟；PR 只跑冒烟集 13–14 分钟。
     # 预算线是上限的 75%（75 分钟）：超过时「度量」一步在运行摘要里警告。超了先给测试减重，不要先调高上限
     # （两周里调过三次：45 → 75 → 100，都是撞线之后才处理，见 docs/ci-slim-plan.md）。
     timeout-minutes: 100
@@ -98,16 +99,20 @@ jobs:
             true
           } >> "$GITHUB_STEP_SUMMARY"
           echo "模式：$mode"; cat "$list"
-      - name: 输入指纹和账（空跑：只记录「账上有没有」，不跳过任何东西）
+      - name: 输入指纹和账（账上有就跳过后面的测试；夜间和手动触发永远照跑）
         # 同一份输入（ios/、contracts/、scripts/ci/、本文件、工具链）全量通过过，就不必再测第二遍（docs/ci-slim-plan.md 3.1）。
-        # IOS_DEDUP：off 不查账；dryrun 查账、只在摘要里写「转正后会跳过」；on 才真的跳过（现在除了「记账」没有任何步骤看这一步的输出，改成 on 也不会少跑）。
+        # IOS_DEDUP：on 账上有就跳过（skip=true）；dryrun 查账、只在摘要里写「转正后会跳过」，照常跑；off 不查账，照常跑。
+        # 12/8–12/9 空跑对账：3 轮账上有的运行（48011669807、48106301437、48209299458）照旧全跑，结果都是绿，12/9 转正。
+        # 跳过的写法：下面七步（xcodegen、建模拟器、启动模拟器、xcodebuild test、核对选中的测试、Release 检查、Beta 检查）
+        # 各带同一个 if（这一步输出的 skip 不等于 'true'）。只认 'true' 这一个值：这一步出错、超时、没有输出时 skip 是空的，照常跑。
+        # 被跳过的那一轮自己不记账（它没测过）。要强制重测：手动触发（gh workflow run ios.yml --ref <分支>），或把开关改成 dryrun / off。
         # 这一步出任何错都不影响红绿：拿不到指纹就照常跑、不记账。
         id: fp
         continue-on-error: true
         timeout-minutes: 2   # 网络半通时 gh 会一直卡着；超时算这一步失败，照常跑、不记账
         working-directory: .
         env:
-          IOS_DEDUP: dryrun
+          IOS_DEDUP: on
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
@@ -115,18 +120,22 @@ jobs:
           scripts/ci/ios-fingerprint.sh --check --event "$EVENT" --ref "$REF" --switch "$IOS_DEDUP" \
             --entry-dir "$RUNNER_TEMP/ios-ledger-${{ github.run_id }}-${{ github.run_attempt }}" --summary "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
       - name: xcodegen
+        if: steps.fp.outputs.skip != 'true'
         run: xcodegen generate
       - name: 建本次专用模拟器
+        if: steps.fp.outputs.skip != 'true'
         id: sim
         run: |
           udid=$(scripts/sim-create.sh "yuanhui-ci-${{ github.run_id }}-${{ github.run_attempt }}")
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           echo "DERIVED=$RUNNER_TEMP/yuanhui-dd-${{ github.run_id }}" >> "$GITHUB_ENV"
       - name: 先启动模拟器（UI 测试和 Release 检查都在同一台上跑，启动好了再开始）
+        if: steps.fp.outputs.skip != 'true'
         run: |
           xcrun simctl boot "${{ steps.sim.outputs.udid }}"
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b >/dev/null
       - name: xcodebuild test
+        if: steps.fp.outputs.skip != 'true'
         # 模拟器上本地签名（ad-hoc，不用证书和描述文件）：不签名的 App 写钥匙串会得到 -34018（errSecMissingEntitlement），
         # S21 登录后令牌进钥匙串，S21UITests 要靠它（§8 S21）
         # -collect-test-diagnostics never：测试全过后 xcodebuild 仍会跑 `simctl diagnose`，在这台 Mac 上每次卡满 600 秒超时，
@@ -157,7 +166,7 @@ jobs:
             | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: |Test [Cc]ase|Executed|\*\* TEST" || true
           grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/xcodebuild.log"
       - name: 选测：核对选中的 UI 测试真的跑了（防止名字写错被 -only-testing 静默跳过）
-        if: steps.pick.outputs.mode == 'select'
+        if: steps.fp.outputs.skip != 'true' && steps.pick.outputs.mode == 'select'
         run: |
           ../scripts/ci/ios-summary.sh --mark '核对选中的测试' || true
           bad=0
@@ -175,18 +184,20 @@ jobs:
           [ $bad -eq 0 ] && echo "选中的 UI 测试都跑过了"
           exit $bad
       - name: Release 构建检查（没有演示会话和会话夹具，§14 S15-4）
+        if: steps.fp.outputs.skip != 'true'
         run: |
           ../scripts/ci/ios-summary.sh --mark 'Release 构建检查' || true
           scripts/release-check.sh "${{ steps.sim.outputs.udid }}" "$RUNNER_TEMP/yuanhui-dd-rel-${{ github.run_id }}" \
             "$DERIVED/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app/YuanhuiZhangben.debug.dylib"
       - name: Beta 构建检查（同一套检查跑 Beta 配置，二进制里应有 IP 回退地址，§8 S21）
+        if: steps.fp.outputs.skip != 'true'
         run: |
           ../scripts/ci/ios-summary.sh --mark 'Beta 构建检查' || true
           scripts/release-check.sh --config Beta "${{ steps.sim.outputs.udid }}" "$RUNNER_TEMP/yuanhui-dd-beta-${{ github.run_id }}" \
             "$DERIVED/Build/Products/Debug-iphonesimulator/YuanhuiZhangben.app/YuanhuiZhangben.debug.dylib"
       - name: 记账（全量、前面每一步都成功时：这份输入全量通过）
         # 账就是这个产物。查账时还会用 API 核实这一轮最后的结论是 success，所以记完账之后清理失败、整轮变红，这一条不会被采信。
-        # skip != 'true'：被跳过测试的那一轮自己没测过，不许记账（空跑时 skip 恒为 false，这个条件现在不起作用，先写上）。
+        # skip != 'true'：被跳过测试的那一轮自己没测过，不许记账。
         if: success() && steps.pick.outputs.mode == 'full' && steps.fp.outputs.fp != '' && steps.fp.outputs.skip != 'true'
         timeout-minutes: 5
         continue-on-error: true
@@ -208,7 +219,13 @@ jobs:
         if: always()
         continue-on-error: true
         working-directory: .
+        env:
+          DEDUP_SKIP: ${{ steps.fp.outputs.skip }}
         run: |
+          if [ "$DEDUP_SKIP" = true ]; then
+            echo "这一轮没有跑测试（同一份输入已经全量通过，见上面「输入指纹」一段），没有耗时可列。" | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f "${PHASES:-}"; exit 0
+          fi
           scripts/ci/ios-summary.sh --log "$RUNNER_TEMP/xcodebuild.log" --phases "${PHASES:-/dev/null}" \
             --mode "${{ steps.pick.outputs.mode }}" | tee -a "$GITHUB_STEP_SUMMARY"
           rm -f "${PHASES:-}"
@@ -222,6 +239,11 @@ jobs:
           FLAKY_ISSUE: 110
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
           WHERE: ${{ github.event_name }} ${{ github.head_ref || github.ref_name }}
+          DEDUP_SKIP: ${{ steps.fp.outputs.skip }}
         run: |
+          if [ "$DEDUP_SKIP" = true ]; then
+            echo "偶发台账：这一轮没有跑测试（同一份输入已经全量通过），没有可记的；被引用的那一轮自己记过。" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           scripts/ci/ios-flaky.sh --record --log "$RUNNER_TEMP/xcodebuild.log" --issue "$FLAKY_ISSUE" \
             --run-url "$RUN_URL" --where "$WHERE" | tee -a "$GITHUB_STEP_SUMMARY"
