@@ -119,10 +119,11 @@ describe("种子数据", () => {
       const cat = DEMO_CATALOG[l.code];
       if (cat) {
         expect(inStore.has(l.code), l.code).toBe(false);
-        expect(l.name.startsWith(cat.name), `${l.code} ${l.name}`).toBe(true);
+        expect(l.name, l.code).toBe(`${cat.name} ${cat.spec}`);
       } else {
         expect(inStore.has(l.code), `${l.code} 不在演示店里`).toBe(true);
-        expect(l.name.startsWith(inStore.get(l.code)!), `${l.code}：页面「${l.name}」、店里「${inStore.get(l.code)}」`).toBe(true);
+        // 页面名称 = 店里的名称，后面只许跟「（说明）」或「 整箱（说明）」
+        expect(l.name.replace(/( 整箱)?（[^）]*）$/, ""), `${l.code}：页面「${l.name}」`).toBe(inStore.get(l.code));
       }
     }
     // Review Notes（docs/appstore/submission.md 4.1）里写死的码和商品：改种子顺序或名称要同步改那里和审核 PDF
@@ -131,9 +132,51 @@ describe("种子数据", () => {
     expect(inStore.get("2100000090013")).toBe("可乐 330ml");
     expect(inStore.get("2100000090020")).toBe("散装辣条");
     expect(DEMO_CATALOG["2000000000015"]?.name).toBe("演示可乐");
-    // 12/9 打火机换成垃圾袋时沿用原来的码，别的码都不动（条码页、审核 PDF 上的码不用改）
-    const trash = await tdb.kysely.selectFrom("product_barcodes").select("barcode").where("store_id", "=", d.storeId).where("product_id", "=", seedId(d.storeId, "product:trashbag")).executeTakeFirstOrThrow();
-    expect(trash.barcode).toBe("2100000000289");
+    // 全部种子商品的码和名称（审核 PDF、Review Notes 都按这张表印的）：12/9 打火机换成垃圾袋沿用了原码，别的码都不动。
+    // 改这张表就要重新生成审核 PDF、同步 submission.md
+    const expected: Record<string, [string, string]> = {
+      cola: ["2100000000012", "可乐 330ml"],
+      sprite: ["2100000000029", "柠檬汽水 500ml"],
+      water: ["2100000000036", "矿泉水 550ml"],
+      tea: ["2100000000043", "冰红茶 500ml"],
+      greentea: ["2100000000050", "绿茶 500ml"],
+      juice: ["2100000000067", "橙汁饮料 450ml"],
+      redbull: ["2100000000074", "功能饮料 250ml"],
+      milk: ["2100000000081", "纯牛奶 250ml"],
+      yogurt: ["2100000000098", "乳酸饮料 250ml"],
+      coffee: ["2100000000104", "瓶装咖啡 268ml"],
+      noodle: ["2100000000111", "红烧牛肉面 桶装"],
+      chips: ["2100000000128", "薯片 75g"],
+      biscuit: ["2100000000135", "夹心饼干 116g"],
+      bread: ["2100000000142", "切片面包 400g"],
+      sausage: ["2100000000159", "火腿肠 30g"],
+      gum: ["2100000000166", "口香糖 5片"],
+      candy: ["2100000000173", "奶糖 114g"],
+      seeds: ["2100000000180", "瓜子 160g"],
+      choco: ["2100000000197", "巧克力 43g"],
+      nuts: ["2100000000203", "雪饼 84g"],
+      tissue: ["2100000000210", "抽纸 3层100抽"],
+      paper: ["2100000000227", "卷纸 4层"],
+      toothpaste: ["2100000000234", "牙膏 120g"],
+      brush: ["2100000000241", "牙刷 软毛"],
+      soap: ["2100000000258", "香皂 115g"],
+      shampoo: ["2100000000265", "洗发水 200ml"],
+      battery: ["2100000000272", "5号电池 2粒"],
+      trashbag: ["2100000000289", "垃圾袋 30只"],
+      umbrella: ["2100000000296", "折叠雨伞"],
+      bag: ["2100000000302", "背心塑料袋"],
+    };
+    expect(SEED_PRODUCTS.map((p) => p.key).sort()).toEqual(Object.keys(expected).sort());
+    const byProduct = await tdb.kysely
+      .selectFrom("product_barcodes as b")
+      .innerJoin("products as p", (j) => j.onRef("p.store_id", "=", "b.store_id").onRef("p.id", "=", "b.product_id"))
+      .select(["b.barcode", "b.pack_qty", "p.id", "p.name"])
+      .where("b.store_id", "=", d.storeId)
+      .execute();
+    for (const [key, [code, name]] of Object.entries(expected)) {
+      const single = byProduct.filter((r) => r.id === seedId(d.storeId, `product:${key}`) && Number(r.pack_qty) === 1);
+      expect(single.map((r) => [r.barcode, r.name]), key).toEqual([[code, name]]);
+    }
   });
 
   it("北京时间 16:00：nextResetAfter 取下一个 16:00（不含当下）", () => {
