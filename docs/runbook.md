@@ -335,7 +335,7 @@ unset A S K
   - **main 是红的时候不跳过**：push 到 main 的那一轮，除了账上有，还要 main 上最近一轮跑完的全量（push / 夜间 / 手动，挑法和 `merge-pr.sh` 的红锁一样）是绿的才跳过；是红的、在重跑、查不到，都照常全跑。所以夜间全量红了以后，后面合并进来的那一轮不会用一次没测过的 success 把红盖住，红锁要一轮真跑的全量绿了才解开。PR 上的运行不受这一条影响（它不参与红锁）。
   - 跳过的那一轮在 `merge-pr.sh` 眼里就是一次成功的 `ios-ci`；main 上被跳过的一轮也算「main 最近一轮是绿的」（它只在前一轮已经是绿的时候才会出现）。
   - 觉得账不可信、要强制重测：手动触发 `gh workflow run ios.yml --ref <分支>`（永远照跑）。
-  - 查了账的运行，日志里有一行固定格式的 `去重记录：switch=… event=… fp=… hit=… skip=…`（开关是 off、或指纹算不出来时没有这一行）。空跑期间（12/8–12/9）3 轮 `hit` 不是 `none` 的运行照旧全跑，都是绿，见 `docs/ci-slim-plan.md` 文末。
+  - 查了账的运行，日志里有一行固定格式的 `去重记录：switch=… event=… fp=… hit=… skip=…`（开关是 off、或指纹算不出来时没有这一行）。空跑期间（12/8–12/9）5 轮 `hit` 不是 `none` 的运行（合并后的 main 3 轮、PR 1 轮、夜间 1 轮）照旧全跑，都是绿，见 `docs/ci-slim-plan.md` 文末。
   - 指纹一步出错、超时（哪怕已经写出了结果）、连不上 GitHub：不跳过，照常全测。
   - 关掉：把 `IOS_DEDUP` 改成 `dryrun`（查账、只记录、照常跑）或 `off`（不查账，照常跑）。夜间全量红了、而红的原因是被跳过的那几轮本该发现的：先改成 `dryrun`，再查。
   - 本机看指纹：`scripts/ci/ios-fingerprint.sh --print`；查账：`scripts/ci/ios-fingerprint.sh --lookup <指纹>`；自检：`scripts/ci/ios-fingerprint.sh --self-test`（假仓库 + 假 gh，不连 GitHub）。
