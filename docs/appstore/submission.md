@@ -25,6 +25,7 @@ plan-v2 §8 S30 / §10 的产出：商店文案、审核说明、Unlisted 申请
 | 价格 | 没设（基准国家是默认的美国） | 免费 | 能（appPriceSchedules） |
 | 销售范围 | 没设 | 只选中国大陆 | 能（appAvailabilities v2） |
 | 审核信息（联系人、演示账号、备注） | 全空 | 按第 4 节填 | 能（appStoreReviewDetails） |
+| 审核附件（条码页） | 没有 | 传条码页 PDF | 能（appStoreReviewAttachments：先 POST 预约、按返回的上传地址传文件、再 PATCH 标「已上传」；网页上是「App 审核信息」里的「附件」） |
 | 内容版权声明 | 空 | 待负责人定（商品图来自快鸟条码库，条款见 docs/image-rights.md） | 能（apps.contentRightsDeclaration） |
 | 出口合规 | 每个构建传完都用 API 标了「不含非豁免加密」 | 本次 PR 把它写进 Info.plist，以后不用再标 | — |
 | **App 隐私标签** | 没填 | 按第 3 节填并「发布」 | **不能，只能网页**：苹果 Help「Manage app privacy」只有网页步骤（侧栏 App Privacy → 填 → Publish），API 索引里没有任何隐私问卷资源 |
@@ -148,9 +149,16 @@ plan-v2 §8 S30 / §10 的产出：商店文案、审核说明、Unlisted 申请
 
 **登录信息**：需要登录 = 是；用户名 `appreview`（建议）；密码＿＿＿＿（建号时随机生成，存这台 Mac 钥匙串，建好后我填进来）
 **联系人**：姓＿＿ 名＿＿ 电话＿＿＿＿ 邮箱＿＿＿＿（强哥填；苹果审核员会打这个电话）
-**附件**：不放（授权书按 11/20 的决定，被要求了再补）
+**附件**：传条码页 PDF（2 页 A4；12/9 的成品 `审核条码.pdf` 在负责人那份材料的附件里，没进仓库，由同一份演示种子生成；yuanhuishop.cn/review-barcodes 上有其中 15 个主要的码）。苹果支持审核附件，API 也能传（`appStoreReviewAttachments`，挂在 appStoreReviewDetail 下：POST 预约 → 上传 → PATCH 标已上传；已对照苹果 API 文档），网页上在版本页「App 审核信息」→「附件」。授权书按 11/20 的决定不放，被要求了再补。
 
-### 4.1 Review Notes（英文，填进 ASC；约 3,800 字节，上限 4,000；中括号那处填的话控制在 170 字节（约 25 个英文单词）内）
+条码页内容（从 `server/src/demo/seed.ts` 和 `catalog.ts` 生成，和审核员会看到的演示店一一对应）：
+- 第 1 页 + 第 2 页上半「店里已有的商品」：31 个码，每个码下面写商品名和售价。其中 `2100000090013` 是可乐整箱码（1 箱 = 24 罐，¥66.00/箱），`2100000090020` 是收银员临时登记、待确认的散装辣条。种子里还有一个「一次性打火机」，**故意不放进条码页**（打火机容易让审核员联想到烟草，条码页上不主动展示；要不要从种子里删掉，和品牌名一起待负责人定）。
+- 第 2 页下半「店里还没有的商品」：6 个演示码 `2000000000015`…`2000000000060`，扫了进「登记新商品」，名称由服务器的演示目录填好。
+- 页头中英文写着：用审核号或「看看演示」进演示小店；卖出/进货页可以扫，也可以点「手输条码」输数字；换购不用扫码；新商品只能扫码登记。
+- 走哪几个码：**卖出** 扫或手输 `2100000000036`（农夫山泉 ¥2.00）、`2100000000111`（康师傅红烧牛肉面 ¥4.50），共 ¥6.50；**进货** 扫或手输整箱码 `2100000090013` → 进了几箱、每箱进价 → 确认入库；**换购** 不用条码，首页「换购」→ 输收了多少钱 → 「记一笔」；**新商品** 用相机扫 `2000000000015`（手输只找店里已有的商品，输新码时「就是它，加进去」按不了）。
+- 怎么验过的：① 苹果 Vision 识别原图和缩到 1000 像素宽的版本，37 个码全认出、没有多认；② 本机临时库跑一遍 `create-demo-store`，查出来的 31 个码、商品名、售价和条码页逐个一致（库里多出来的只有打火机那一个）；③ 卖出 / 撤销 / 进货 / 注销入口用模拟器按 Review Notes 自动走了一遍（手输条码那条路）。相机扫纸面这一步模拟器做不了，放在第 8 节第 8 步真机冒烟里。
+
+### 4.1 Review Notes（英文，填进 ASC；约 3,825 字节，上限 4,000；中括号那处填的话控制在 170 字节（约 25 个英文单词）内）
 
 ```
 WHAT THIS APP IS
@@ -169,14 +177,15 @@ The demo store is reset automatically every day at 16:00 Beijing time (08:00 UTC
 MAIN FLOWS (no second phone and no physical barcode needed)
 - Sell: Home > "卖出" (Sell) > "手输条码" (Enter barcode) under the viewfinder > type 2100000000036 (bottled water) > "就是它，加进去" (Add). Add 2100000000111 (instant noodles) the same way. Tap "收好钱了，记账" (Paid, record it). "抹零 / 改总价" rounds off the total.
 - Undo: Home > "记错了" (Made a mistake) on the "刚记的" (Just recorded) card > "整笔都撤销" (Void the whole sale), or Home > "看账" > "记了 N 笔" > "撤销" (Void) on any sale.
+- Trade-in (换购, no barcode): Home > "换购" > type the amount received > "记一笔" (Record).
 - Stock in: Home > "进货" (Stock in) > "手输条码" > 2100000090013 (a case of 24 cans) > "就是它，加进去" > set "进了几箱" (number of cases) and "每箱进价" (cost per case) > "确认入库" (Confirm).
-- New product (needs the camera): in Sell, scan 2000000000015 from the barcode page below. Our own server looks up the name (demo codes come from a built-in demo catalogue) and the new-product form opens with the name filled in. Typed codes only match products already in the store.
-- Reports: Home > "看账" (Reports): today / this month, profit, best sellers, low stock, expiring items. "Today" follows Beijing time; if it is empty, record a sale first or tap "本月" (This month).
+- New product (needs the camera): in Sell, scan 2000000000015 (page 2 of the attached barcode sheet). The new-product form opens with the name filled in by our server from a built-in demo catalogue. Typed codes only match products already in the store.
+- Reports: Home > "看账" (Reports): today / this month, profit, best sellers, low stock. If "today" (Beijing time) is empty, tap "本月" (This month).
 - Also: Home > "商品" (Products); "更多" (More) > "快过期的" (Expiring) / "盘点" (Stock count).
-- Account deletion: "更多" (More) > "账号与密码" (Account & password) > "注销账号" (Delete account), confirm with the password. You stay able to sign in; the app shows the pending deletion with a button to withdraw it. Withdraw it to keep recording (the daily reset also withdraws it).
+- Account deletion: "更多" (More) > "账号与密码" (Account & password) > "注销账号" (Delete account), confirm with the password. You can still sign in and withdraw the request (the daily reset also withdraws it).
 
 CAMERA AND PERMISSIONS
-The camera is used only to scan product barcodes and sign-in QR codes, and to take an optional product photo. To try scanning, open https://yuanhuishop.cn/review-barcodes on a computer and point the phone at a barcode on the screen. Every step above except "New product" also works without the camera. "从相册选" (Choose from photos) uses the system photo picker; the app does not request photo library access. Bluetooth scanners work in keyboard (HID) mode; no Bluetooth permission is requested.
+The camera is used only to scan product barcodes and sign-in QR codes, and to take an optional product photo. The attached PDF (main codes also at https://yuanhuishop.cn/review-barcodes) lists every demo barcode with product name and price; scan it on a screen or printed. Every step above except "New product" also works by typing the digits under "手输条码". "从相册选" (Choose from photos) uses the system photo picker; the app does not request photo library access. Bluetooth scanners work in keyboard (HID) mode; no Bluetooth permission is requested.
 ```
 
 （中括号 [RELATIONSHIP…] 那处：强哥和店是什么关系就照实写一句，不想写就整句删掉。）
@@ -186,14 +195,80 @@ The camera is used only to scan product barcodes and sign-in QR codes, and to ta
 - **这是什么**：江阴一家家庭小店（营业执照名「江阴市周庄元辉烟酒店」，就是隐私政策里的运营者）自用的记账工具，家里人在自己手机上扫条码记卖出、进货、盘点、每天的账。只是通用记账工具，不卖、不推广任何商品；不收款、无内购、无广告、无第三方 SDK。账号由店里开通，不开放注册。开发者（强哥个人账号）为这家店开发和维护 [关系]；店是数据控制方，App 备案在店名下。
 - **分发**：用户只有这家店的老板、家人和收银员。本版本按 Unlisted 分发提交，同时提交 Unlisted 申请。只上中国大陆，只有简体中文。
 - **怎么登录**（两种都进同一家只有假数据的「演示小店」）：①登录页点「看看演示」，不用账号；这个入口在正式版里对所有人都在，商店简介里也写了。②用上面的审核账号登录。第一次登录保持默认，点「好了，开始用」。演示店每天北京时间 16:00 自动恢复（正有人用就推后一小时）。
-- **主要流程**（不需要第二台手机、不需要实物条码）：卖出（手输 2100000000036、2100000000111 → 收好钱了，记账；抹零）；撤销（首页「记错了」→ 整笔都撤销，或 看账 → 记了 N 笔 → 任一笔的「撤销」）；进货（手输 2100000090013 整箱码 → 就是它，加进去 → 进了几箱、每箱进价 → 确认入库）；新商品（要用相机：卖出页对着条码页扫 2000000000015，自己的服务器查到名称，进登记页；手输只能找店里已有的商品）；看账（今天按北京时间，空的话先卖一笔或点「本月」）；商品、快过期、盘点；注销（更多 → 账号与密码 → 注销账号，注销中仍能登录并撤回，每日恢复也会撤回）。
-- **相机和权限**：只用来扫条码、扫登录码、可选的给商品拍照；想试扫码，电脑打开 yuanhuishop.cn/review-barcodes 用手机对着屏幕扫；除了「新商品」，以上每一步不用相机也能走通。「从相册选」用系统选图器，不要相册权限；蓝牙扫码枪是键盘模式，不要蓝牙权限。
+- **主要流程**（不需要第二台手机、不需要实物条码）：卖出（手输 2100000000036、2100000000111 → 收好钱了，记账；抹零）；撤销（首页「记错了」→ 整笔都撤销，或 看账 → 记了 N 笔 → 任一笔的「撤销」）；换购（不用条码：首页「换购」→ 输金额 → 记一笔）；进货（手输 2100000090013 整箱码 → 就是它，加进去 → 进了几箱、每箱进价 → 确认入库）；新商品（要用相机：卖出页对着附件条码页第 2 页扫 2000000000015，自己的服务器查到名称，进登记页；手输只能找店里已有的商品）；看账（今天按北京时间，空的话先卖一笔或点「本月」）；商品、快过期、盘点；注销（更多 → 账号与密码 → 注销账号，注销中仍能登录并撤回，每日恢复也会撤回）。
+- **相机和权限**：只用来扫条码、扫登录码、可选的给商品拍照；附件 PDF（主要几个码在 yuanhuishop.cn/review-barcodes 上也有）列了每个演示码的商品名和价格，对着屏幕或打印出来扫都行；除了「新商品」，以上每一步都能在「手输条码」里输数字走通。「从相册选」用系统选图器，不要相册权限；蓝牙扫码枪是键盘模式，不要蓝牙权限。
 
 ### 4.3 演示账号：现状和建议的预置内容
 
 - **现状（只读查过线上库）**：线上只有「联调测试店甲」和元辉正式店，**没有演示店，没有审核号**；`/v1/config` 里 `demo_login_enabled = false`，也就是现在线上登录页**没有**「看看演示」。
 - **建议的预置内容**：就用仓库现成的演示种子（`server/src/demo/seed.ts`，和截图用的是同一份）：30 个商品（饮料、零食、日用品，没有烟酒，不用任何商品图，显示首字）；最近 7 天每天 2–3 笔卖出，含一笔抹零、一笔已撤销；一次整箱进货（可乐 2 箱）；一批 3 天后到期的牛奶、一批已过期的面包；一个收银员临时登记的「待确认」商品；可乐整箱码（1 箱 = 24 罐）；6 个「店里还没有」的演示条码留给审核员走登记新商品。条码全在 yuanhuishop.cn/review-barcodes 上。每天北京时间 16:00 自动恢复。
-- **待办（要强哥点头，我来做）**：① 线上建演示店和审核号：`create-demo-store.ts --username appreview`，密码随机生成、只进钥匙串和 Review Notes；② ECS `.env` 改 `DEMO_LOGIN_ENABLED=1` 并重启 api；③ 强哥用审核号登录看一遍（11/28 说好的）。三步都是线上写操作。
+- **待办（要强哥点头，我来做）**：建演示店和审核号、开「看看演示」，一步一步的命令、会建哪些数据、怎么删、对正式店的影响都在下面 4.4；然后强哥用审核号登录看一遍（11/28 说好的）。
+
+### 4.4 线上操作：建演示店 + 审核号 + 开「看看演示」（等强哥批准后我执行；现在一步都没做）
+
+**先说结论**：一共两处线上写操作——在库里新建一家「演示小店」（带审核号），和把 `.env` 里的 `DEMO_LOGIN_ENABLED` 从 0 改成 1 并重建 api 容器。不碰黄总正式店的任何一行数据；唯一能看到的变化是黄总手机登录页会多一个「看看演示」按钮（他已经登录着，平时看不到登录页），以及重建 api 时有几秒连不上（App 离线能记，连上后自动补传）。全程约 10 分钟，建议放在晚上店里不忙的时候。
+
+命令都在这台 Mac 上敲，先定义（和 runbook 里的 `C` 一样；双引号里的 `$C` 在本机展开后发到 ECS 执行，ssh 别名 `huang-shop`）：
+```
+C='docker compose -f /opt/yuanhui/compose.yml --project-directory /opt/yuanhui --env-file /opt/yuanhui/.env'
+```
+2026-12-09 只读查过：线上 `.env` 里已经有 `DEMO_LOGIN_ENABLED=0` 这一行；api 容器正常（healthy）。
+
+**第 0 步：先拍一份备份**（runbook 的手动备份，什么都不改）
+```
+ssh huang-shop 'bash /opt/yuanhui/backup.sh'        # 看到 event=backup_ok 再往下
+```
+
+**第 1 步：只读确认现状**（不改任何东西）
+```
+ssh huang-shop "$C exec -T postgres psql -U yuanhui -d yuanhui -Atc \"SELECT name, is_demo FROM stores ORDER BY created_at; SELECT count(*) FROM accounts WHERE username='appreview'; SELECT count(*) FROM demo_stores;\""
+```
+预期：只有「联调测试店甲」「江阴市周庄元辉烟酒店」两家、都是 `f`；`appreview` 没人用（0）；`demo_stores` 0 行。不符就停下来问。
+
+**第 2 步：在这台 Mac 生成审核号密码，只进钥匙串**（不显示、不进命令历史）
+```
+security add-generic-password -s yuanhui-review-account -a appreview -w "$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-14)"
+```
+密码 14 位字母数字。之后要填进 ASC「审核信息」的密码栏（审核员要看到明文，这是苹果的要求），强哥看演示店时也用它（`security find-generic-password -s yuanhui-review-account -w | pbcopy`）。
+
+**第 3 步：建演示店和审核号**（第一处写操作）
+```
+security find-generic-password -s yuanhui-review-account -w \
+  | ssh huang-shop "$C exec -T api node scripts/create-demo-store.ts --username appreview"
+```
+密码走标准输入，不进命令行。脚本是仓库现成的 `server/scripts/create-demo-store.ts`（镜像里在 `/app/server/scripts`，发布脚本也是这样在 api 容器里跑 `scripts/smoke-image.ts`），连库用容器自己的 `DATABASE_URL`。成功输出一行 `{"store_id": "...", "account_id": "..."}`，记进 runbook。
+
+它会建（一个事务里，失败就什么都不留）：
+- `stores` 一行：「演示小店」，`is_demo = true`；
+- `accounts` 一行：用户名 `appreview`，`kind = review`（审核身份），存的是密码哈希；
+- `demo_stores` 一行：记审核号密码哈希和下次重置时间（每天北京时间 16:00 把这家店恢复原样、密码恢复成这次设的）；
+- 演示种子数据（`server/src/demo/seed.ts`，和条码页、截图同一份）：30 个商品和条码（含可乐整箱码、一个待确认的散装辣条）、最近 7 天的卖出（含抹零、一笔已撤销）、一次整箱进货、批次（3 天后到期的牛奶、已过期的面包）；种子是用一台「种子设备」走正常同步写进去的，写完这台设备就撤销了（`devices` 一行，已撤销）。
+- 不建任何商品图；服务器的自动配图任务本来就跳过演示店（`image-fetch.ts` 里 `NOT s.is_demo`），不会因为演示店去查外部图库。
+
+**第 4 步：打开「看看演示」**（第二处写操作，要重建 api 容器，几秒）
+```
+ssh huang-shop "sed -i 's/^DEMO_LOGIN_ENABLED=0\$/DEMO_LOGIN_ENABLED=1/' /opt/yuanhui/.env \
+  && $C up -d api && $C exec -T api printenv DEMO_LOGIN_ENABLED"            # 输出 1
+curl -s https://api.yuanhuishop.cn/v1/config                              # 里面 "demo_login_enabled":true
+```
+开关只影响一个接口：`POST /v1/auth/demo`（关着时回 404）。它登进**最早建的那个审核号所在的演示店**，也就是第 3 步建的这家——「看看演示」和审核号进的是同一家店，所以审核员两种方式看到的一样。
+
+**第 5 步：验证**（我做）
+- 用审核号在模拟器上登录，按 Review Notes 走一遍（卖出 / 撤销 / 进货 / 换购 / 看账），再点一次「看看演示」确认能进；走完的数据下一个 16:00 自动恢复。
+- 只读再查一次 `stores`：黄总正式店那一行、商品数、流水条数和第 1 步一样。
+
+**第 6 步：强哥亲自看**（11/28 说好的）：强哥用 `appreview` + 钥匙串里的密码登录，看一遍演示店的商品和记录，觉得哪里不合适（比如品牌名）告诉我，改种子要走一个小 PR、重新建店。
+
+**对黄总正式店的影响**
+- 数据：没有。演示店是单独的一家店（单独的 store_id），所有查询按店隔离；每日重置只认 `is_demo = true` 且审核号 `kind = review` 的店，对别的店直接报错拒绝（`demo/reset.ts`）；注销清除任务也跳过演示店。
+- 登录页：会出现「看看演示」。黄总家里人的手机都已登录，不会看到；万一谁退出了点进去，进的是写着「演示小店」的假数据店，不影响正式账。
+- 重建 api：几秒不可用，App 离线照常记，恢复后自动同步。
+- 报表、备份：备份会多备一家演示店（几百行），无所谓。
+
+**怎么撤回 / 删除**
+- 只关入口（随时可以，比如审核结束后）：把第 4 步的 `1` 改回 `0`，`$C up -d api`，`printenv` 看到 `0`。审核号还能用密码登录（以后每次提交更新版本审核员都要用，**建议一直留着**）。
+- 停用审核号：改审核号密码要重新跑重置逻辑，没有现成命令；最简单是关入口 + 不把密码给任何人。
+- 整家删掉：**仓库里没有现成的删演示店脚本**（注销清除的 `deleteStoreRows` 只给正式店用，演示店被故意跳过）。真要删，我写一个只删 `is_demo = true` 那家店的小脚本，走 PR 评审后再跑；如果审核员拍过商品照片，OSS 上该店前缀下的图也要一起清。上架前后都不建议删。
 
 ---
 
@@ -268,6 +343,7 @@ The app has been submitted to App Review with a note in Review Notes that we are
 做法：本机临时数据库 + 本机服务端，用仓库里同一份演示种子建「演示小店」，Debug 包连本机，从登录页「看看演示」进去，逐页截整屏（脚本和测试在 PR 里：`ios/scripts/store-shots.sh`、`StoreShotsUITests`，以后界面改了能重截）。没用店里任何真实数据；模拟器状态栏统一 9:41、满电、系统语言简体中文。
 - 截图上**不加营销文字**（Unlisted，不需要；也免得写出没有的功能）。
 - 第 2 张的取景框：模拟器没有相机，原图是黑框加「这台机器没有相机」，我把黑框换成了一张对着条码的合成画面（条码就是审核页上矿泉水那个码）。合成由 `ios/scripts/store-shots-camfill.py` 做，原图是 `02-sell.png`。
+- 第 6 张「更多」底部显示「版本 0.1.0」：版本号改成 1.0 以后要重截这一张，否则和商店里的 1.0 对不上。我在 PR 验证时用 `MARKETING_VERSION=1.0` 构建重截，替换 `docs/screenshots/appstore/6-more.png`。
 - 已人工逐张看过：没有烟、酒、「烟酒店」字样，没有包装图和 logo。**但有品牌商品名**（可口可乐、农夫山泉、乐事……），品牌名是否改成通用名待负责人定。
 
 ---
@@ -284,9 +360,9 @@ The app has been submitted to App Review with a note in Review Notes that we are
 | 4 | 线上建演示店 + 审核号 `appreview`；`.env` 开 `DEMO_LOGIN_ENABLED=1`，重启 api | 我（强哥点头） | 线上写操作；开了以后黄总手机上的登录页也会出现「看看演示」，无害 |
 | 5 | **强哥用审核号登录，亲自看一遍演示店内容** | 强哥 | 11/28 说好的 |
 | 6 | 店里测试数据清一次，黄总开始真实使用（数据带到上架） | 强哥定时点 → 我执行 | 时点待定 |
-| 7 | 出 **Release** 构建：main 上 Release 配置 archive，版本号 1.0（ASC 里的版本是 1.0，必须一致），build 号按北京时间；跑 `release-check.sh`（Release：包里无 IP、无 ATS 例外、无私有 CA）；上传 | 我 | 不是 TestFlight 那个 Beta 包 |
-| 8 | 新构建先进内部测试组，用审核号在真机上走一遍 Review Notes：卖出、撤销、进货、看账、注销入口，**加上用相机对着 yuanhuishop.cn/review-barcodes 扫 2000000000015 登记新商品**（模拟器没有相机，只有这一步没自动化） | 真机那部分需要强哥或黄总，我在旁边对 | 冒烟 |
-| 9 | 用 API 填：文案、版权、类别、隐私政策网址、分级、免费、只中国大陆、审核信息（含审核号密码）、发布方式改手动、选构建、传截图 | 我（需主会话明确放行 ASC 写操作）**或** 强哥网页 | 二选一 |
+| 7 | 出 **Release 1.0** 新构建：main 上 Release 配置 archive；**提交前确认三处版本号一致**——`ios/project.yml` 的 `MARKETING_VERSION` 改成 `1.0`（现在是 `0.1.0`，要一个小 PR）、上传后 ASC 构建显示 `1.0 (build 号)`、ASC 里的版本是「1.0」；build 号按北京时间；跑 `release-check.sh`（Release：包里无 IP、无 ATS 例外、无私有 CA）；上传 | 我（版本号这个 PR 强哥点头） | 不是 TestFlight 那个 Beta 包；版本号对不上 ASC 不让选这个构建 |
+| 8 | 新构建先进内部测试组，用审核号在真机上走一遍 Review Notes：卖出、撤销、进货、看账、注销入口，**加上用相机对着打印的 条码页 PDF（或屏幕上的）扫一两个已有商品码和 2000000000015 登记新商品**（模拟器没有相机，只有这一步没自动化） | 真机那部分需要强哥或黄总，我在旁边对 | 冒烟 |
+| 9 | 用 API 填：文案、版权、类别、隐私政策网址、分级、免费、只中国大陆、审核信息（含审核号密码）、**审核附件 条码页 PDF**、发布方式改手动、选构建、传截图 | 我（需主会话明确放行 ASC 写操作）**或** 强哥网页 | 二选一 |
 | 10 | App 隐私标签按第 3.2 节填并点「发布」 | **强哥网页** | 无 API |
 | 11 | 「App 合规」页填 ICP 备案号 苏ICP备2026094233号-2A | **强哥网页** | 无 API |
 | 12 | 在 ASC 里预览一遍（截图、文案、联系人电话） | 强哥网页 | |
