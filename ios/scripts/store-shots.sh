@@ -84,7 +84,7 @@ set +e
 (cd "${here}/.." && TEST_RUNNER_YH_SHOTS_BASE="http://localhost:${port}" TEST_RUNNER_YH_SHOTS_OUT="${out}" TEST_RUNNER_YH_SHOTS_USER=store-shots TEST_RUNNER_YH_SHOTS_PASSWORD="${pw}" ${tmo[@]+"${tmo[@]}"} \
   xcodebuild -project YuanhuiZhangben.xcodeproj -scheme YuanhuiZhangben -destination "id=${udid}" -derivedDataPath "${DD}" \
   -collect-test-diagnostics never test-without-building "-only-testing:YuanhuiZhangbenUITests/StoreShotsUITests/${TEST}" 2>&1 \
-  | grep --line-buffered -E "error:|Test Case .*(passed|failed|skipped)" | tee "${work}/result")
+  | grep --line-buffered -E "error:|Test skipped|Test Case .*(passed|failed|skipped)" | tee "${work}/result")
 set -e
 grep -q "skipped" "${work}/result" && { log "用例被跳过（看上面的原因，比如走查要北京时间 03:40 以后跑）"; exit 1; }
 grep -q "passed" "${work}/result" || { log "用例没通过"; exit 1; }

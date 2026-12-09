@@ -102,7 +102,7 @@ describe("种子数据", () => {
     expect(new Set(ops.map((o) => o.device_id))).toEqual(new Set([seedId(d.storeId, "device:seed")]));
   });
 
-  it("审核用条码页（deploy/site/review-barcodes.html）上每个码都对得上种好的演示店：码在店里、名称以商品名开头；新商品码只在演示目录里", async () => {
+  it("审核用条码页（deploy/site/review-barcodes.html）上每个码都对得上种好的演示店：码在店里、名称和店里逐字一致；新商品码只在演示目录里；全部种子商品的码和名称钉死", async () => {
     const clock = new TestClock(T0);
     const d = await newDemo(clock);
     const html = readFileSync(new URL("../../deploy/site/review-barcodes.html", import.meta.url), "utf8");
