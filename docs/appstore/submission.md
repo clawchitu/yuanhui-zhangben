@@ -379,7 +379,7 @@ The app has been submitted to App Review with a note in Review Notes that we are
 做法：本机临时数据库 + 本机服务端，用仓库里同一份演示种子建「演示小店」，Debug 包连本机，从登录页「看看演示」进去，逐页截整屏（脚本和测试在 PR 里：`ios/scripts/store-shots.sh`、`StoreShotsUITests`，以后界面改了能重截）。没用店里任何真实数据；模拟器状态栏统一 9:41、满电、系统语言简体中文。
 - 截图上**不加营销文字**（Unlisted，不需要；也免得写出没有的功能）。
 - 第 2 张的取景框：模拟器没有相机，原图是黑框加「这台机器没有相机」，我把黑框换成了一张对着条码的合成画面（条码就是审核页上矿泉水那个码）。合成由 `ios/scripts/store-shots-camfill.py` 做，原图是 `02-sell.png`。
-- 第 6 张「更多」底部显示「版本 0.1.0」：版本号改成 1.0 以后要重截这一张，否则和商店里的 1.0 对不上。我在 PR 验证时用 `MARKETING_VERSION=1.0` 构建重截，替换 `docs/screenshots/appstore/6-more.png`。
+- 第 6 张「更多」底部显示「版本 1.0」：12/9 用 `MARKETING_VERSION=1.0` 的构建、按新种子（通用名、无打火机）重截，和商店里的 1.0 一致。
 - 已人工逐张看过：没有烟、酒、打火机、「烟酒店」字样，没有品牌名，没有包装图和 logo（12/9 按新种子重截）。
 
 ---
