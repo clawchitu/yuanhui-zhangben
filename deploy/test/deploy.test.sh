@@ -398,6 +398,7 @@ for page in index.html privacy.html support.html review-barcodes.html; do
   check "${page} 底部有网站备案号并链到工信部" grep -q 'href="https://beian.miit.gov.cn/"[^>]*>苏ICP备2026094233号-1<' "$f"
 done
 check "审核用条码页没有烟、酒字样" no grep -qE '烟|酒' "$HERE/../site/review-barcodes.html"
+check "首页不写「经营烟酒」（店名照营业执照保留；负责人 12/9 去烟酒、Fable 建议）" no grep -q '经营烟酒' "$HERE/../site/index.html"
 python3 -I "$HERE/../../scripts/gen-review-barcodes.py" > "$T/out" 2>&1
 check "审核用条码页和生成脚本的输出一致（改了种子要重新生成）" cmp -s "$T/out" "$HERE/../site/review-barcodes.html"
 

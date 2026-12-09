@@ -66,6 +66,8 @@ describe("种子数据", () => {
     expect(products.length).toBeGreaterThanOrEqual(28);
     for (const p of products) {
       expect(p.name).not.toMatch(/烟|酒|啤|茅台|雪茄|打火机|火柴|槟榔|中华/); // 烟草、酒、打火机一类（中华也是烟的牌子）都不放
+      // 不用真实品牌名（负责人 12/9「都改」：审核员和商店截图看到的都是通用名）
+      expect(p.name).not.toMatch(/可口|可乐可|雪碧|农夫|康师傅|统一|美汁源|红牛|蒙牛|伊利|雀巢|乐事|奥利奥|桃李|双汇|绿箭|大白兔|洽洽|德芙|旺旺|清风|维达|云南白药|高露洁|舒肤佳|海飞丝|南孚/);
       expect([p.image_ver, p.image_key]).toEqual([0, null]);
     }
     const store = await db.selectFrom("stores").selectAll().where("id", "=", d.storeId).executeTakeFirstOrThrow();
@@ -199,7 +201,7 @@ describe("每日重置", () => {
       op("sale_batch", {
         batch_id: randomUUID(),
         paid_total_fen: 300,
-        lines: [{ entry_id: randomUUID(), product_id: pid, name: "可口可乐 330ml", unit_name: "罐", pack_qty: 1, pack_count: 1, unit_price_fen: 300 }],
+        lines: [{ entry_id: randomUUID(), product_id: pid, name: "可乐 330ml", unit_name: "罐", pack_qty: 1, pack_count: 1, unit_price_fen: 300 }],
       }, { at: clock.now() }),
       op("product_upsert", { product_id: randomUUID(), barcode: "2100000099990", name: "离线登记", price_fen: 100, quick: true }, { at: clock.now() }),
       op("product_edit", { product_id: pid, price_fen: 1 }, { at: clock.now() }),
