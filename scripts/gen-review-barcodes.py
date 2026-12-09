@@ -36,7 +36,7 @@ def seed(i: int) -> str:
     return ean13("21000000" + str(i + 1).zfill(4))
 
 
-# 店里已有的（SEED_PRODUCTS 下标见 seed.ts）。没挑打火机（日用品，但和吸烟沾边）。
+# 店里已有的（SEED_PRODUCTS 下标见 seed.ts）。
 SEEDED = [
     (seed(0), "可口可乐 330ml（单罐）"),
     (ean13("210000009001"), "可口可乐 330ml 整箱（1 箱 = 24 罐）"),

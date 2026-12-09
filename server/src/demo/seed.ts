@@ -68,12 +68,12 @@ export const SEED_PRODUCTS: readonly SeedProduct[] = [
   { key: "nuts", name: "旺旺雪饼 84g", unit: "袋", price: 600, cost: 400, qty: 2, kind: "零食" },
   { key: "tissue", name: "清风抽纸", unit: "包", price: 400, cost: 260, qty: 20, kind: "日用品" },
   { key: "paper", name: "维达卷纸", unit: "卷", price: 300, cost: 190, qty: 24, kind: "日用品" },
-  { key: "toothpaste", name: "中华牙膏 120g", unit: "支", price: 900, cost: 620, qty: 6, kind: "日用品" },
+  { key: "toothpaste", name: "云南白药牙膏 120g", unit: "支", price: 900, cost: 620, qty: 6, kind: "日用品" },
   { key: "brush", name: "高露洁牙刷", unit: "支", price: 800, cost: 520, qty: 6, kind: "日用品" },
   { key: "soap", name: "舒肤佳香皂", unit: "块", price: 650, cost: 450, qty: 8, kind: "日用品" },
   { key: "shampoo", name: "海飞丝洗发水 200ml", unit: "瓶", price: 2500, cost: 1800, qty: 4, kind: "日用品" },
   { key: "battery", name: "南孚电池 5号 2粒", unit: "板", price: 600, cost: 400, qty: 10, kind: "日用品" },
-  { key: "lighter", name: "一次性打火机", unit: "个", price: 100, cost: 50, qty: 20, kind: "日用品" },
+  { key: "trashbag", name: "垃圾袋 30只", unit: "卷", price: 300, cost: 180, qty: 15, kind: "日用品" },
   { key: "umbrella", name: "折叠雨伞", unit: "把", price: 2500, cost: 1500, qty: 3, kind: "日用品" },
   { key: "bag", name: "背心塑料袋", unit: "个", price: 20, cost: 10, qty: 200, kind: "日用品" },
 ];
@@ -171,7 +171,7 @@ export function buildSeedOps(storeId: string, now: Date): SeedOp[] {
     [5, [[["tea", 2]], [["chips", 1], ["cola", 2]], [["sausage", 3], ["noodle", 2]]]],
     [4, [[["redbull", 1]], [["paper", 4], ["soap", 1]], [["water", 3]]]],
     [3, [[["yogurt", 2], ["biscuit", 1]], [["cola", 6]], [["battery", 1]]]],
-    [2, [[["greentea", 2], ["seeds", 1]], [["juice", 1], ["choco", 1]], [["lighter", 2], ["bag", 2]]]],
+    [2, [[["greentea", 2], ["seeds", 1]], [["juice", 1], ["choco", 1]], [["trashbag", 1], ["bag", 2]]]],
     [1, [[["coffee", 1], ["milk", 2]], [["sprite", 2], ["sausage", 2]], [["nuts", 1], ["water", 2]]]],
     [0, [[["cola", 2], ["chips", 1]], [["tea", 1], ["noodle", 1]]]],
   ];

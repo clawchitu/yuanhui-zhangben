@@ -152,17 +152,17 @@ plan-v2 §8 S30 / §10 的产出：商店文案、审核说明、Unlisted 申请
 **附件**：传条码页 PDF（2 页 A4；12/9 的成品 `审核条码.pdf` 在负责人那份材料的附件里，没进仓库，由同一份演示种子生成；yuanhuishop.cn/review-barcodes 上有其中 15 个主要的码）。苹果支持审核附件，API 也能传（`appStoreReviewAttachments`，挂在 appStoreReviewDetail 下：POST 预约 → 上传 → PATCH 标已上传；已对照苹果 API 文档），网页上在版本页「App 审核信息」→「附件」。授权书按 11/20 的决定不放，被要求了再补。
 
 条码页内容（从 `server/src/demo/seed.ts` 和 `catalog.ts` 生成，和审核员会看到的演示店一一对应）：
-- 第 1 页 + 第 2 页上半「店里已有的商品」：31 个码，每个码下面写商品名和售价。其中 `2100000090013` 是可乐整箱码（1 箱 = 24 罐，¥66.00/箱），`2100000090020` 是收银员临时登记、待确认的散装辣条。种子里还有一个「一次性打火机」，**故意不放进条码页**（打火机容易让审核员联想到烟草，条码页上不主动展示；要不要从种子里删掉，和品牌名一起待负责人定）。
+- 第 1 页 + 第 2 页上半「店里已有的商品」：32 个码（种子里的商品全放了），每个码下面写商品名和售价。其中 `2100000090013` 是可乐整箱码（1 箱 = 24 罐，¥66.00/箱），`2100000090020` 是收银员临时登记、待确认的散装辣条。12/9 强哥定了「烟酒、打火机删掉」：种子里原来的「一次性打火机」换成了「垃圾袋 30只」（同一个码 `2100000000289`，别的码都不动），「中华牙膏」换成「云南白药牙膏」（中华也是烟的牌子）。
 - 第 2 页下半「店里还没有的商品」：6 个演示码 `2000000000015`…`2000000000060`，扫了进「登记新商品」，名称由服务器的演示目录填好。
 - 页头中英文写着：用审核号或「看看演示」进演示小店；卖出/进货页可以扫，也可以点「手输条码」输数字；换购不用扫码；新商品只能扫码登记。
 - 走哪几个码：**卖出** 扫或手输 `2100000000036`（农夫山泉 ¥2.00）、`2100000000111`（康师傅红烧牛肉面 ¥4.50），共 ¥6.50；**进货** 扫或手输整箱码 `2100000090013` → 进了几箱、每箱进价 → 确认入库；**换购** 不用条码，首页「换购」→ 输收了多少钱 → 「记一笔」；**新商品** 用相机扫 `2000000000015`（手输只找店里已有的商品，输新码时「就是它，加进去」按不了）。
-- 怎么验过的：① 苹果 Vision 识别原图和缩到 1000 像素宽的版本，37 个码全认出、没有多认；② 本机临时库跑一遍 `create-demo-store`，查出来的 31 个码、商品名、售价和条码页逐个一致（库里多出来的只有打火机那一个）；③ 卖出 / 撤销 / 进货 / 注销入口用模拟器按 Review Notes 自动走了一遍（手输条码那条路）。相机扫纸面这一步模拟器做不了，放在第 8 节第 8 步真机冒烟里。
+- 怎么验过的：① 苹果 Vision 识别原图和缩到 1000 像素宽的版本，38 个码全认出、没有多认；② 本机临时库用新种子跑一遍 `create-demo-store`，查出来的 32 个码和条码页完全一致；③ 卖出 / 撤销 / 进货 / 注销入口用模拟器按 Review Notes 自动走了一遍（手输条码那条路）。相机扫纸面这一步模拟器做不了，放在第 8 节第 8 步真机冒烟里。
 
-### 4.1 Review Notes（英文，填进 ASC；约 3,825 字节，上限 4,000；中括号那处填的话控制在 170 字节（约 25 个英文单词）内）
+### 4.1 Review Notes（英文，填进 ASC；约 3,782 字节，上限 4,000；中括号那处填的话控制在 170 字节（约 25 个英文单词）内）
 
 ```
 WHAT THIS APP IS
-Yuanhui Zhangben (元辉账本) is an in-house bookkeeping tool for one small family-run neighbourhood retail shop in Jiangyin, Jiangsu, China (registered name: 江阴市周庄元辉烟酒店, the operator named in our privacy policy). The shop's family members use it on their own phones to record sales, stock-in, inventory counts and daily totals by scanning product barcodes. It is a generic bookkeeping tool: it does not sell, advertise or promote any product, takes no payments, and has no in-app purchases, ads or third-party SDKs. Accounts are created by the shop; there is no public sign-up.
+Yuanhui Zhangben (元辉账本) is an in-house bookkeeping tool for one small family-run neighbourhood convenience store in Jiangyin, Jiangsu, China (the operator named in our privacy policy). The shop's family members use it on their own phones to record sales, stock-in, inventory counts and daily totals by scanning product barcodes. It is a generic bookkeeping tool: it does not sell, advertise or promote any product, takes no payments, and has no in-app purchases, ads or third-party SDKs. Accounts are created by the shop; there is no public sign-up.
 The developer (Haoqiang Lyu, individual account) builds and maintains the app for this shop [RELATIONSHIP]. The shop is the data controller; the app's ICP filing (苏ICP备2026094233号-2A) is in the shop's name.
 
 DISTRIBUTION
@@ -192,7 +192,7 @@ The camera is used only to scan product barcodes and sign-in QR codes, and to ta
 
 ### 4.2 给审核员的说明（中文对照，给强哥看，不填进去）
 
-- **这是什么**：江阴一家家庭小店（营业执照名「江阴市周庄元辉烟酒店」，就是隐私政策里的运营者）自用的记账工具，家里人在自己手机上扫条码记卖出、进货、盘点、每天的账。只是通用记账工具，不卖、不推广任何商品；不收款、无内购、无广告、无第三方 SDK。账号由店里开通，不开放注册。开发者（强哥个人账号）为这家店开发和维护 [关系]；店是数据控制方，App 备案在店名下。
+- **这是什么**：江阴一家家庭小店（就是隐私政策里的运营者）自用的记账工具，家里人在自己手机上扫条码记卖出、进货、盘点、每天的账。只是通用记账工具，不卖、不推广任何商品；不收款、无内购、无广告、无第三方 SDK。账号由店里开通，不开放注册。开发者（强哥个人账号）为这家店开发和维护 [关系]；店是数据控制方，App 备案在店名下。
 - **分发**：用户只有这家店的老板、家人和收银员。本版本按 Unlisted 分发提交，同时提交 Unlisted 申请。只上中国大陆，只有简体中文。
 - **怎么登录**（两种都进同一家只有假数据的「演示小店」）：①登录页点「看看演示」，不用账号；这个入口在正式版里对所有人都在，商店简介里也写了。②用上面的审核账号登录。第一次登录保持默认，点「好了，开始用」。演示店每天北京时间 16:00 自动恢复（正有人用就推后一小时）。
 - **主要流程**（不需要第二台手机、不需要实物条码）：卖出（手输 2100000000036、2100000000111 → 收好钱了，记账；抹零）；撤销（首页「记错了」→ 整笔都撤销，或 看账 → 记了 N 笔 → 任一笔的「撤销」）；换购（不用条码：首页「换购」→ 输金额 → 记一笔）；进货（手输 2100000090013 整箱码 → 就是它，加进去 → 进了几箱、每箱进价 → 确认入库）；新商品（要用相机：卖出页对着附件条码页第 2 页扫 2000000000015，自己的服务器查到名称，进登记页；手输只能找店里已有的商品）；看账（今天按北京时间，空的话先卖一笔或点「本月」）；商品、快过期、盘点；注销（更多 → 账号与密码 → 注销账号，注销中仍能登录并撤回，每日恢复也会撤回）。
@@ -257,7 +257,7 @@ curl -s https://api.yuanhuishop.cn/v1/config                              # 里�
 - 用审核号在模拟器上登录，按 Review Notes 走一遍（卖出 / 撤销 / 进货 / 换购 / 看账），再点一次「看看演示」确认能进；走完的数据下一个 16:00 自动恢复。
 - 只读再查一次 `stores`：黄总正式店那一行、商品数、流水条数和第 1 步一样。
 
-**第 6 步：强哥亲自看**（11/28 说好的）：强哥用 `appreview` + 钥匙串里的密码登录，看一遍演示店的商品和记录，觉得哪里不合适（比如品牌名）告诉我，改种子要走一个小 PR、重新建店。
+**第 6 步：强哥亲自看**（11/28 说好的）：强哥用 `appreview` + 钥匙串里的密码登录，看一遍演示店的商品和记录，觉得哪里不合适告诉我，改种子要走一个小 PR、重新建店。
 
 **对黄总正式店的影响**
 - 数据：没有。演示店是单独的一家店（单独的 store_id），所有查询按店隔离；每日重置只认 `is_demo = true` 且审核号 `kind = review` 的店，对别的店直接报错拒绝（`demo/reset.ts`）；注销清除任务也跳过演示店。
@@ -298,16 +298,15 @@ curl -s https://api.yuanhuishop.cn/v1/config                              # 里�
 **怎么进**：App 登录页输 `appreview` + 密码（这台 Mac 终端 `security find-generic-password -s yuanhui-review-account -w | pbcopy` 复制，粘到手机上），或者直接点「看看演示」——两种进的是同一家「演示小店」，全是假数据，和元辉正式店完全分开。
 
 **店里有**
-- **31 个商品**：饮料 10（可乐、雪碧、农夫山泉、冰红茶、绿茶、果粒橙、红牛、纯牛奶、优酸乳、雀巢咖啡；可乐另有整箱码，1 箱 = 24 罐）、零食 10（方便面、薯片、奥利奥、面包、火腿肠、口香糖、大白兔、瓜子、德芙、旺旺雪饼）、日用 10（抽纸、卷纸、牙膏、牙刷、香皂、洗发水、电池、**一次性打火机**、雨伞、塑料袋）；外加 1 个收银员临时登记、等家里人确认的「散装辣条」。**没有烟、没有酒**，没有商品图（显示名称首字）。
-- **最近 7 天的卖出**：每天 2–3 单，一天几十块钱（12/3–12/9 每天 ¥21.50–38.00），其中一单抹了零、一单已撤销。
+- **31 个商品**（12/9 按强哥「烟酒、打火机删掉」换过一次种子）：饮料 10（可乐、雪碧、农夫山泉、冰红茶、绿茶、果粒橙、红牛、纯牛奶、优酸乳、雀巢咖啡；可乐另有整箱码，1 箱 = 24 罐）、零食 10（方便面、薯片、奥利奥、面包、火腿肠、口香糖、大白兔、瓜子、德芙、旺旺雪饼）、日用 10（抽纸、卷纸、云南白药牙膏、牙刷、香皂、洗发水、电池、垃圾袋、雨伞、塑料袋）；外加 1 个收银员临时登记、等家里人确认的「散装辣条」。**没有烟、酒、打火机**，没有商品图（显示名称首字）。
+- **最近 7 天的卖出**：每天 2–3 单，一天二三十块钱，其中一单抹了零、一单已撤销。
 - **一次进货**：可乐 2 箱（¥96）。
 - **快过期**：一批 3 天后到期的牛奶、一批已经过期的面包（「快过期的」里显示 2 样）。
 - 每天北京时间 16:00 自动恢复成上面这样（日期跟着往后挪），审核员记的账第二天就没了。
 
 **请强哥留意的**
 1. 商品名用的是真实品牌（可口可乐、农夫山泉、乐事……），截图里也是。苹果一般不管，但有被按 5.2.1（第三方商标）问的可能。要改成通用名（「可乐 330ml」）就告诉我，改种子走一个小 PR、重新建店。
-2. 「一次性打火机」：店里有，条码页上没放。担心审核员联想到烟草就一起删掉。
-3. 你看的时候随便点、随便记，都会在下一个 16:00 恢复。
+2. 你看的时候随便点、随便记，都会在下一个 16:00 恢复。
 
 ---
 
@@ -318,7 +317,7 @@ curl -s https://api.yuanhuishop.cn/v1/config                              # 里�
 ```
 App: Yuanhui Zhangben (元辉账本). Apple ID: 6837138425. Bundle ID: cn.yuanhuishop.zhangben. Offered in China mainland only.
 
-Who will use it: one small family-run neighbourhood retail shop in Jiangyin, Jiangsu, China (registered name: 江阴市周庄元辉烟酒店) — the owner, his family members and one cashier, about 3–6 phones in total. The developer builds and maintains the app for this shop.
+Who will use it: one small family-run neighbourhood convenience store in Jiangyin, Jiangsu, China — the owner, his family members and one cashier, about 3–6 phones in total. The developer builds and maintains the app for this shop.
 
 Why it is not suitable for public distribution: it is the shop's own bookkeeping tool. Every account is created by the shop for its own family and staff; there is no public sign-up, so a member of the public who found it in search could not use it beyond the built-in demo. All data belongs to this one shop. We will share the direct link only with the shop's family and staff.
 

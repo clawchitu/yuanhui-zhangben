@@ -65,7 +65,7 @@ describe("种子数据", () => {
     expect(products.length).toBe(SEED_PRODUCTS.length + 1);
     expect(products.length).toBeGreaterThanOrEqual(28);
     for (const p of products) {
-      expect(p.name).not.toMatch(/烟|酒|啤|白酒|红酒|香烟/);
+      expect(p.name).not.toMatch(/烟|酒|啤|茅台|雪茄|打火机|火柴|槟榔|中华/); // 烟草、酒、打火机一类（中华也是烟的牌子）都不放
       expect([p.image_ver, p.image_key]).toEqual([0, null]);
     }
     const store = await db.selectFrom("stores").selectAll().where("id", "=", d.storeId).executeTakeFirstOrThrow();
