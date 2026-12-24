@@ -3,7 +3,7 @@
 # 用仓库里的 deploy/Caddyfile.ip 在本机起一个真的 Caddy，只把证书换成 Caddy 自签（tls internal）、
 # 端口换成本机高位端口、站点目录换成仓库的 deploy/site，其余路由原样，然后用 curl 逐个地址打：
 #   https://yuanhuishop.cn 的 /、/index.html、/privacy、/privacy.html、/support、/support.html、
-#   /review-barcodes、/review-barcodes.html、/favicon.svg → 200，内容是对应的页面；
+#   /review-barcodes、/review-barcodes.html、/favicon.svg、/psb-badge.png → 200，内容是对应的页面；
 #   /v1/sync、/healthz、/nope、/privacy/ → 404（根域名不反代 api）；
 #   https://www.yuanhuishop.cn/privacy → 301 到 https://yuanhuishop.cn/privacy；http → 308 到 https。
 #   报销助手站点 baoxiao.yuanhuishop.cn：上游 172.30.0.4:8000 换成本机一个假服务，反代 200、带 HSTS 不带 Server、
@@ -93,6 +93,7 @@ echo "根域名静态页（本机 Caddy $(caddy version | cut -d' ' -f1)，仓�
 page / index.html
 page /index.html index.html
 page /favicon.svg favicon.svg
+page /psb-badge.png psb-badge.png
 for p in privacy support review-barcodes; do
   page "/$p" "$p.html"
   page "/$p.html" "$p.html"

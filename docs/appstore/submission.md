@@ -409,7 +409,7 @@ The app has been submitted to App Review with a note in Review Notes that we are
 | 14 | 当天交 Unlisted 申请表（第 5 节） | **强哥网页** | 无 API |
 | 15 | 审核期间服务器不发布、不维护；演示店保持可用 | 我 | plan §10 |
 | 16 | 过审 + Unlisted 批准后点「发布」，把链接发给家里人；家里每台手机从 App Store 装（同一 Bundle ID，登录状态保留），TestFlight 下线 | 强哥点发布，我发群 | |
-| 并行 | 公安联网备案（yuanhuishop.cn，12/26 前，黄总那边/李小红本人刷脸）；拿到号后首页底部放出来 | 黄总那边 → 我 | 不挡苹果审核 |
+| 并行 | 公安联网备案（yuanhuishop.cn，12/26 前，黄总那边/李小红本人刷脸）；号已下来（12/21，苏公网安备32028102004259号），挂在四个静态页底部 | 黄总那边 → 我 | 不挡苹果审核 |
 
 ---
 

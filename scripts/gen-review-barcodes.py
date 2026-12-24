@@ -141,6 +141,8 @@ def page() -> str:
   footer p {{ margin: 4px 0; font-size: .875rem; }}
   footer a {{ color: #7a7168; text-decoration: none; }}
   footer a:hover {{ text-decoration: underline; }}
+  .beian a {{ display: inline-block; margin: 0 8px; white-space: nowrap; }}
+  .beian img {{ height: 1.25em; width: auto; margin-right: .3em; vertical-align: -.25em; }}
 </style>
 </head>
 <body>
@@ -165,7 +167,7 @@ def page() -> str:
 </main>
 <footer>
   <p><a href="/support">使用帮助 Support</a> · <a href="/privacy">隐私政策 Privacy</a></p>
-  <p><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">苏ICP备2026094233号-1</a></p>
+  <p class="beian"><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">苏ICP备2026094233号-1</a> <a href="https://beian.mps.gov.cn/#/query/webSearch?code=32028102004259" target="_blank" rel="noopener"><img src="/psb-badge.png" alt="" width="62" height="67">苏公网安备32028102004259号</a></p>
 </footer>
 </body>
 </html>
@@ -174,8 +176,10 @@ def page() -> str:
 
 if __name__ == "__main__":
     out = page()
+    badge = '<img src="/psb-badge.png"'  # 只许页脚这一张同源的公安备案图标
+    rest = out.replace(badge, "", 1)
     for bad in ("烟", "酒", "<script", 'href="http://', "src=", "<img", "url("):
-        if bad in out:
+        if bad in rest:
             sys.exit(f"review-barcodes.html 里出现了不许出现的内容：{bad}")
     codes = [c for c, _ in NEW_CODES + SEEDED]
     if len(set(codes)) != len(codes):
