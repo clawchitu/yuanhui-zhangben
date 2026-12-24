@@ -396,7 +396,9 @@ for page in index.html privacy.html support.html review-barcodes.html; do
   check "${page} 存在" [ -f "$f" ]
   check "${page} 没有 <script>、外链样式或图片（CSP 只放行内联 style 和同源图片）" no grep -qiE '<script|rel="stylesheet|src="https?:|url\(https?:' "$f"
   check "${page} 底部有网站备案号并链到工信部" grep -q 'href="https://beian.miit.gov.cn/"[^>]*>苏ICP备2026094233号-1<' "$f"
+  check "${page} 底部有公安备案号、警徽图标，并链到公安备案网" grep -q 'href="https://beian.mps.gov.cn/#/query/webSearch?code=32028102004259"[^>]*><img src="/psb-badge.png"[^>]*>苏公网安备32028102004259号<' "$f"
 done
+check "公安备案图标文件在，Caddyfile.ip 的 @page 放行它" eval '[ -f "$HERE/../site/psb-badge.png" ] && grep -qE "^[[:space:]]*@page path .* /psb-badge\.png " "$C"'
 check "审核用条码页没有烟、酒字样" no grep -qE '烟|酒' "$HERE/../site/review-barcodes.html"
 check "首页不写「经营烟酒」（店名照营业执照保留；负责人 12/9 去烟酒、Fable 建议）" no grep -q '经营烟酒' "$HERE/../site/index.html"
 python3 -I "$HERE/../../scripts/gen-review-barcodes.py" > "$T/out" 2>&1

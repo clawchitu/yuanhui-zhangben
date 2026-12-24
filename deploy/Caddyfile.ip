@@ -121,7 +121,7 @@ yuanhuishop.cn {
 	}
 	import site_headers
 	encode zstd gzip
-	@page path / /index.html /favicon.svg /privacy.html /support.html /review-barcodes.html
+	@page path / /index.html /favicon.svg /psb-badge.png /privacy.html /support.html /review-barcodes.html
 	handle @page {
 		root * /etc/caddy/site
 		file_server
