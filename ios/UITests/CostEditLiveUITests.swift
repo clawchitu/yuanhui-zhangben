@@ -93,6 +93,7 @@ final class CostEditLiveUITests: XCTestCase {
             cost.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
         cost.typeText(yuan)
+        app.settleSoftKeyboard()
         el(app, "costEdit.keyboardDone").tap()
     }
 

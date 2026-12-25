@@ -183,6 +183,7 @@ final class NameWrapUITests: XCTestCase {
         field.tap()
         wait("进入写名称") { app.buttons["newProduct.nameDone"].exists && app.keyboards.firstMatch.exists }
         field.typeText("雪碧 330ml")
+        app.settleSoftKeyboard()
         let scroll = el(app, "newProduct.scroll")
         scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
             .press(forDuration: 0.05, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).withOffset(CGVector(dx: 0, dy: 400)))
