@@ -36,6 +36,9 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: server/package-lock.json
+      - name: 夜间 iOS 全量的判断脚本自检（放在这里：每个 PR 都跑，环境和 ios-nightly.yml 一样是 Linux）
+        working-directory: .
+        run: scripts/ci/ios-nightly.sh --self-test
       - run: npm ci
       - run: npm run typecheck
       - name: 校验 contracts（openapi、JSON Schema 语法，向量文件格式）
