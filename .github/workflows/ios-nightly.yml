@@ -1,0 +1,28 @@
+name: ios-nightly
+# 夜里要不要跑 iOS 全量（2026-12-24 负责人同意：代码有变化那天夜里才测，没变就不跑，每周一凌晨固定跑一次）。
+# 这里只判断，几秒钟，在 GitHub 的机器上跑，不占测试机。要跑就去触发 ios 工作流的一轮手动全量（main），测试、红绿、记账都在那一轮里。
+# 为什么单独一个工作流：跳过的那一晚在 ios 工作流里一轮运行都没有，merge-pr.sh 的红锁、ios-fingerprint.sh 的查账只看 ios 工作流，
+# 所以跳过既不会被当成「main 绿了」，也不会被当成红。规则和自检在 scripts/ci/ios-nightly.sh。
+on:
+  schedule:
+    # 分两条写：GitHub 的定时会晚几小时到二十几小时，靠「是哪一条触发的」认星期，不看实际开跑的时间
+    - cron: "0 19 * * 0"     # UTC 周日 19:00 = 北京时间周一 03:00：无论如何跑一次
+    - cron: "0 19 * * 1-6"   # 其余六天北京时间 03:00：有变化才跑
+permissions:
+  contents: read
+  actions: write   # 查 ios 工作流的历史、触发一轮 ios 全量
+concurrency:
+  group: ios-nightly
+  cancel-in-progress: false
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 判断今晚跑不跑，要跑就触发 ios 全量
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRON: ${{ github.event.schedule }}
+          SHA: ${{ github.sha }}
+        run: scripts/ci/ios-nightly.sh --run --cron "$CRON" --sha "$SHA" --summary "$GITHUB_STEP_SUMMARY"

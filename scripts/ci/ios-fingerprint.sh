@@ -19,6 +19,8 @@
 #       把它账里的 fingerprint.txt、manifest.txt 下到 <目录>。找到输出「HIT <run id> <链接>」，否则「MISS <原因>」，退出码都是 0。
 #   scripts/ci/ios-fingerprint.sh --changed-since <manifest 文件>
 #       当前 HEAD 相对那份文件清单改了哪些文件（内容或权限变了的、新加的、删掉的），一行一个路径。
+#   scripts/ci/ios-fingerprint.sh --main-green
+#       main 上最近一轮跑完的全量是绿的 → 退出 0；不是绿、查不到 → 输出原因，退出 1（ios-nightly.sh 用）。
 #   scripts/ci/ios-fingerprint.sh --self-test
 #
 # 谁查账（--check 的规则）：
@@ -691,11 +693,12 @@ fi' ;;
   [ $fail -eq 0 ] || exit 1
 }
 
-usage() { sed -n '2,30p' "$SELF" >&2; exit 2; }
+usage() { sed -n '2,32p' "$SELF" >&2; exit 2; }
 case "${1:-}" in
   --self-test) self_test ;;
   --print) doc=$(fp_doc); printf '%s\n' "$doc"; echo "指纹 $(printf '%s\n' "$doc" | fp_of)" ;;
   --lookup) lookup "${2:?}" ;;
+  --main-green) main_green ;;
   --changed-since) changed_since "${2:?}" ;;
   --baseline)
     [ "${2:-}" = --branch ] && [ "${4:-}" = --out ] || usage

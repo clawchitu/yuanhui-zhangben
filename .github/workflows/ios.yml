@@ -3,7 +3,7 @@ name: ios
 #   PR：编译 + 全部单元测试 + 冒烟集 + 按改动路径选出来的 UI 测试 + Release / Beta 构建检查，目标 10–15 分钟（只改一个页面时）。
 #       改到公共层、导航、数据模型、契约，或改了映射里没登记的路径 → 这个 PR 自动跑全量。
 #       规则在 scripts/ci/ios-test-map.txt，选测脚本 scripts/ci/ios-select-tests.sh。
-#   push 到 main、每晚北京时间 03:00（schedule）、手动触发（workflow_dispatch）：全量。
+#   push 到 main、手动触发（workflow_dispatch）：全量。夜间全量由 ios-nightly.yml 判断：main 有变化的那天夜里、每周一凌晨，用手动触发的方式来跑这个工作流。
 #       main 上同一时间只跑一轮，正在跑的跑完，排队的只留最新一个。main 最新一轮完成的全量是红的，scripts/merge-pr.sh 拒绝合并。
 # 每轮开头算「输入指纹」，全量通过后记账（运行产物 ios-full-pass-<指纹>）。PR 和 push 到 main：同一份输入账上已经全量通过过，
 #   这一轮就不建模拟器、不跑测试，直接成功（摘要里写着引用的是哪一轮）。夜间和手动触发永远照跑。见「输入指纹和账」一步。
@@ -23,8 +23,6 @@ on:
       - "contracts/**"
       - "scripts/ci/**"
       - ".github/workflows/ios.yml"
-  schedule:
-    - cron: "0 19 * * *"   # UTC 19:00 = 北京时间 03:00，夜间全量兜底
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -78,6 +76,7 @@ jobs:
             scripts/ci/ios-summary.sh --self-test
             scripts/ci/ios-fingerprint.sh --self-test
             scripts/ci/ios-flaky.sh --self-test
+            scripts/ci/ios-nightly.sh --self-test
             # 联调脚本的保护测试（替身 initdb / pg_ctl，不起真库、不碰模拟器）：不停、不删外部的 PGDATA 目录
             bash ios/scripts/test/redeem-live.test.sh
             bash ios/scripts/test/reprice-live.test.sh
