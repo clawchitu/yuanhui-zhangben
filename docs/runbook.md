@@ -330,10 +330,10 @@ unset A S K
 | 手动 `gh workflow run ios.yml --ref <分支>` | 全量 | 90–92 分钟（12/9 实测） |
 
 - **夜间跑不跑**（2026-12-24 负责人同意）：`ios-nightly.yml` 在 GitHub 的机器上判断，不占测试机；要跑就触发 `ios.yml` 在 main 上的一轮手动全量，触发人是 `github-actions[bot]`。
-  - 只有上一轮夜间全量是绿的、测的就是 main 当前提交、main 最近一轮全量也是绿的，才跳过。原因写在那一轮 `ios-nightly` 的摘要里。
+  - 只有上一轮夜间全量是绿的、测的就是 main 当前提交、离现在不到 7 天半，而且 main 最近一轮全量也是绿的，才跳过。原因写在那一轮 `ios-nightly` 的摘要里。
   - 跳过的那一晚在 `ios.yml` 里没有运行记录，所以不影响红锁和查账：main 是红是绿仍看上一轮真跑的全量。
-  - 代价：代码没变、测试机的环境变了（比如 12/23 那次），最晚要到下周一才发现。
-  - 本机看今晚会不会跑：`scripts/ci/ios-nightly.sh --decide --cron "0 19 * * 1-6" --sha "$(git rev-parse origin/main)"`；自检：`--self-test`。
+  - 代价：代码没变、测试机的环境变了（比如 12/23 那次），一般最晚到下周一发现；周一那次被 GitHub 丢掉时，周二或周三那次会补跑。
+  - 本机看今晚会不会跑：`scripts/ci/ios-nightly.sh --decide --cron "7 19 * * 1-6" --sha "$(git rev-parse origin/main)"`；自检：`--self-test`。
 - **时间花在哪**：每轮运行的摘要（Actions 里这轮 run 的 Summary 页）最后有一段「这一轮时间花在哪」：各阶段耗时、单元测试和界面测试各多少条多少分钟、最慢的 10 条用例、离上限还有多少。上限是 `ios.yml` 里的 `timeout-minutes`（现在 100 分钟），预算线是它的 75%；整轮超过预算线时摘要里有警告，run 页面上也有一条黄色提示。**超了先给测试减重，不要先调高上限。** 脚本 `scripts/ci/ios-summary.sh`（`--self-test` 自检）；这一步只加输出，自己出错不影响红绿。瘦身的整体方案和每一步的实测效果见 `docs/ci-slim-plan.md`。
 - **输入指纹和账（12/8 起空跑，12/9 转正）**：每轮开头算一个「输入指纹」= `ios/`、`contracts/`、`scripts/ci/` 的 git 树哈希 + `ios.yml` 的内容哈希 + 工具链（Xcode 版本、装着的 iOS 模拟器运行时、macOS 版本、xcodegen 版本）。一轮全量每一步都成功后，把指纹原文和文件清单作为运行产物 `ios-full-pass-<指纹>` 传上去（保留 30 天），这就是「账」。下一轮开头按指纹查账，并用 API 核实产出那个产物的运行确实是本仓库 ios 工作流的一次 success。
   - **现在是转正**（`ios.yml` 里 `IOS_DEDUP: on`）：PR 和 push 到 main 查账，账上有就不建模拟器、不跑 xcodebuild、不做 Release / Beta 检查，这一轮直接成功，摘要里写「跳过测试」并带被引用的 run 链接。夜间和手动触发永远照跑（也会查一次账写进摘要，但不跳过）。被跳过的那一轮自己不记账。

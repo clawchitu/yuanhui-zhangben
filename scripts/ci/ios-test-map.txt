@@ -2,7 +2,7 @@
 # 由 scripts/ci/ios-select-tests.sh 读；改了本文件，跑 scripts/ci/ios-select-tests.sh --self-test 看规则还对不对。
 #
 # PR 上一律跑：干净 checkout 编译 + 全部单元测试（YuanhuiZhangbenTests、ShopCoreTests）+ 下面的冒烟集 + 选出来的 UI 测试，
-# 再跑 Release / Beta 构建检查（release-check.sh）。push 到 main 和每晚（北京时间 03:00）跑全量。
+# 再跑 Release / Beta 构建检查（release-check.sh）。push 到 main 跑全量，夜间有变化时和每周一凌晨也跑全量。
 #
 # 每行一条规则，字段用空格分开，# 开头是注释：
 #   smoke <测试>                 冒烟集：PR 上不管改了什么都跑
@@ -24,7 +24,7 @@
 # ---------- 冒烟集 ----------
 # 每页打开一次：家用身份把每条路由直接打开，页面标识出现、停 1 秒还在、没崩（12/8 实测一条 101–106 秒，那之后每页加了 1 秒停顿）。
 # 家用全页面遍历（S15UITests/testFamilyTraversalReachesEveryPage，12/8 实测一条 9 分钟）不在冒烟集里（docs/ci-slim-plan.md 3.4 节，决定 2）。
-# 它在这些时候跑：全量（合并后、每晚、手动、PR 命中下面的全量规则，导航在其中）；
+# 它在这些时候跑：全量（合并后、夜间、手动、PR 命中下面的全量规则，导航在其中）；
 # PR 改到首页、设置、首次进入、换购（下面四条 ui 规则里写着）；PR 改了 S15UITests.swift 自己。
 # 其余不跑全量的 PR（别的页面、ShopCore 的购物篮 / 分摊 / 盘点等模块、网络层按文件登记的、图片资源、单元测试、CI 自己）都不跑它，只跑「每页打开一次」。
 # 回滚（恢复成每个 PR 都跑遍历），三处一起改，否则「选测」一步的自检会红：

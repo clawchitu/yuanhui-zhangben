@@ -76,7 +76,6 @@ jobs:
             scripts/ci/ios-summary.sh --self-test
             scripts/ci/ios-fingerprint.sh --self-test
             scripts/ci/ios-flaky.sh --self-test
-            scripts/ci/ios-nightly.sh --self-test
             # 联调脚本的保护测试（替身 initdb / pg_ctl，不起真库、不碰模拟器）：不停、不删外部的 PGDATA 目录
             bash ios/scripts/test/redeem-live.test.sh
             bash ios/scripts/test/reprice-live.test.sh

@@ -11,30 +11,33 @@
 # 只有下面几条全部成立才跳过，其余（包括查不到、API 出错）一律跑：
 #   1. 不是每周固定那一次（北京时间周一凌晨）；
 #   2. 上一轮夜间全量跑完了、是绿的，测的就是 main 当前这个提交；
-#   3. main 上最近一轮跑完的全量也是绿的（同一个提交后来又红过，就不能跳；挑法和 merge-pr.sh 的红锁一样）。
+#   3. 那一轮离现在不到 7 天半（周一那次被 GitHub 丢掉时，隔一两天补上）；
+#   4. main 上最近一轮跑完的全量也是绿的（同一个提交后来又红过，就不能跳；挑法和 merge-pr.sh 的红锁一样）。
 # 「夜间全量」= ios 工作流在 main 上由定时触发的（改成这样之前的老记录），或由 github-actions[bot] 触发的手动运行（本脚本触发的）。
 # 人手动触发的不算。
 # 兼容 macOS 自带的 bash 3.2；变量后面紧跟中文时一律写成 ${变量}。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 SELF="$PWD/scripts/ci/$(basename "$0")"
-WEEKLY_CRON="0 19 * * 0"
+WEEKLY_CRON="7 19 * * 0"
+MAX_AGE=648000   # 7 天半（秒）
 
 decide() { # cron sha
-  local cron="$1" sha="$2" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" row st co last url why
+  local cron="$1" sha="$2" repo="${GITHUB_REPOSITORY:-clawchitu/yuanhui-zhangben}" row st co last age url why
   [ "$cron" != "$WEEKLY_CRON" ] || { echo "RUN 每周固定的一次（北京时间周一凌晨），有没有变化都跑"; return 0; }
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "RUN 不知道 main 当前是哪个提交"; return 0; }
   # 两种来源分开查：每次只要最新一轮，不受手动触发的多少影响
   row=$(
     { gh api "repos/$repo/actions/workflows/ios.yml/runs?branch=main&event=schedule&per_page=1" --jq '.workflow_runs[]' \
       && gh api "repos/$repo/actions/workflows/ios.yml/runs?branch=main&event=workflow_dispatch&actor=github-actions%5Bbot%5D&per_page=1" --jq '.workflow_runs[]'; } 2>/dev/null \
-    | jq -rs 'sort_by(.created_at) | last | if . == null then "none" else [.status, (.conclusion // "-"), .head_sha, .html_url] | @tsv end' 2>/dev/null
+    | jq -rs --argjson now "${IOS_NIGHTLY_NOW:-$(date +%s)}" 'sort_by(.created_at) | last | if . == null then "none" else [.status, (.conclusion // "-"), .head_sha, ($now - (.created_at | fromdateiso8601)), .html_url] | @tsv end' 2>/dev/null
   ) || { echo "RUN 查不到上一轮夜间全量（API 出错）"; return 0; }
   [ "$row" != none ] || { echo "RUN 没有找到以前的夜间全量"; return 0; }
-  IFS=$'\t' read -r st co last url <<<"$row"
+  IFS=$'\t' read -r st co last age url <<<"$row"
   [ "$st" = completed ] || { echo "RUN 上一轮夜间全量还没跑完（${url}）"; return 0; }
   [ "$co" = success ] || { echo "RUN 上一轮夜间全量不是绿的（${co}，${url}）"; return 0; }
   [ "$last" = "$sha" ] || { echo "RUN main 有新提交：上一轮夜间全量测的是 ${last:0:7}，现在是 ${sha:0:7}"; return 0; }
+  [ "$age" -lt "$MAX_AGE" ] || { echo "RUN 上一轮夜间全量已经过了 $((age / 86400)) 天（${url}）"; return 0; }
   why=$(scripts/ci/ios-fingerprint.sh --main-green 2>/dev/null) || { echo "RUN ${why:-查不到 main 最近一轮全量是不是绿的}"; return 0; }
   echo "SKIP main 还是 ${sha:0:7}，上一轮夜间全量已经测过这个提交、是绿的（${url}）"
 }
@@ -53,7 +56,7 @@ run() { # cron sha summary
 }
 
 self_test() {
-  local d fail=0 a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb day="0 19 * * 1-6" got
+  local d fail=0 a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb day="7 19 * * 1-6" got
   d=$(mktemp -d "${TMPDIR:-/tmp}/ios-nightly.XXXXXX")
   ok() { echo "  [对] $1"; }
   no() { echo "  [错] $1"; fail=1; }
@@ -65,6 +68,7 @@ set -euo pipefail
 if [ "$1 $2" = "workflow run" ]; then echo "$*" >> "$FAKE_DISPATCH"; [ "${FAKE_FAIL:-}" != dispatch ]; exit; fi
 [ "$1" = api ] && [ "$3" = --jq ] || exit 1
 p="$2"; [ "${FAKE_FAIL:-}" != api ] || exit 1
+case "$p" in *actor=*) [ "${FAKE_FAIL:-}" != bot ] || exit 1 ;; *event=schedule*) [ "${FAKE_FAIL:-}" != sched ] || exit 1 ;; esac
 case "$p" in repos/o/r/actions/workflows/ios.yml/runs\?*) ;; *) exit 1 ;; esac
 [ "${FAKE_FAIL:-}" != main ] || case "$p" in *event=*) ;; *) exit 1 ;; esac
 q() { sed -n "s/.*[?&]$1=\([^&]*\).*/\1/p" <<<"$p" | sed 's/%5B/[/; s/%5D/]/'; }
@@ -73,6 +77,7 @@ jq --arg br "$(q branch)" --arg ev "$(q event)" --arg ac "$(q actor)" --argjson 
     | sort_by(.created_at) | reverse | .[:$n])}' "$FAKE_RUNS" | jq -r "$4"
 FAKE
   chmod +x "$d/bin/gh"
+  export IOS_NIGHTLY_NOW=1797447600   # 2026-12-16T19:00:00Z
   export FAKE_RUNS="$d/runs.json" FAKE_DISPATCH="$d/dispatch"
   r() { # 触发 触发人 结论 提交 日 [状态] [分支] [第几次跑]
     local c="\"$3\""; [ "$3" != null ] || c=null
@@ -92,6 +97,10 @@ FAKE
   want "main 有新提交 → 跑" "RUN main 有新提交" "$day" $b
   want "提交号是空的 → 跑" "RUN 不知道 main" "$day" ""
   FAKE_FAIL=api want "API 出错 → 跑" "RUN 查不到上一轮" "$day" $a
+  FAKE_FAIL=sched want "只有查定时记录那一次出错 → 跑" "RUN 查不到上一轮" "$day" $a
+  FAKE_FAIL=bot want "只有查机器人触发那一次出错 → 跑" "RUN 查不到上一轮" "$day" $a
+  IOS_NIGHTLY_NOW=$((IOS_NIGHTLY_NOW + 86400)) want "离上次整 7 天（周日晚的正常情况）→ 跳过" "SKIP " "$day" $a
+  IOS_NIGHTLY_NOW=$((IOS_NIGHTLY_NOW + 172800)) want "周一那次丢了、离上次 8 天 → 跑" "RUN 上一轮夜间全量已经过了 8 天" "$day" $a
   FAKE_FAIL=main want "查不到 main 是不是绿的 → 跑" "RUN 查 main 最近一轮全量的 API 出错" "$day" $a
   runs "$(r workflow_dispatch "$bot" success $a 11)" "$(r schedule me failure $b 10)"
   want "没变化、上次是绿的（本脚本触发的）→ 跳过" "SKIP " "$day" $a
@@ -105,6 +114,8 @@ FAKE
   want "只有人手动触发的和 push 的，没有夜间的 → 跑" "RUN 没有找到以前的夜间全量" "$day" $a
   runs "$(r workflow_dispatch "$bot" success $a 11 completed feat)"
   want "别的分支上的不算 → 跑" "RUN 没有找到以前的夜间全量" "$day" $a
+  runs "$(r schedule me success $a 11 completed feat)"
+  want "别的分支上的定时记录不算 → 跑" "RUN 没有找到以前的夜间全量" "$day" $a
   runs "$(r push me failure $a 12)" "$(r workflow_dispatch "$bot" success $a 11)"
   want "夜间绿过、同一个提交后来又红了 → 跑" "RUN main 上最近一轮跑完的全量不是绿的" "$day" $a
   echo '不是 JSON' > "$FAKE_RUNS"
@@ -121,8 +132,22 @@ FAKE
   local n=.github/workflows/ios-nightly.yml w=.github/workflows/ios.yml
   [ "$(grep -cE '^ +- cron:' $n)" = 2 ] && grep -qF -- "- cron: \"$WEEKLY_CRON\"" $n && grep -qF -- "- cron: \"$day\"" $n && ok "两条 cron 和脚本里认的一样" || no "ios-nightly.yml 的 cron 和脚本里的对不上"
   ! grep -qE '^ +(schedule|- cron):' $w && ok "ios.yml 没有自己的定时（不然每晚照旧跑）" || no "ios.yml 里还有定时触发"
-  grep -qE '^  workflow_dispatch:' $w && grep -qxF '            scripts/ci/ios-nightly.sh --self-test' $w && ok "ios.yml 能被触发，PR 上跑着本自检" || no "ios.yml 缺 workflow_dispatch 或没跑本自检"
-  grep -qE '^  actions: write' $n && grep -qF 'scripts/ci/ios-nightly.sh --run --cron "$CRON" --sha "$SHA"' $n && ok "ios-nightly.yml 有触发权限、调的是本脚本" || no "ios-nightly.yml 的权限或调用变了"
+  grep -qE '^  workflow_dispatch:' $w && grep -qxF '        run: scripts/ci/ios-nightly.sh --self-test' .github/workflows/server.yml && ok "ios.yml 能被触发，server-ci 每个 PR 都跑本自检" || no "ios.yml 缺 workflow_dispatch 或 server-ci 没跑本自检"
+  # 作业部分整段一字不差：cron 传成空、少了令牌、加了 if 或 || true，都会变成没人发现的漏跑
+  got=$(sed -n '/^jobs:$/,$p' $n)
+  [ "$got" = 'jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 判断今晚跑不跑，要跑就触发 ios 全量
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRON: ${{ github.event.schedule }}
+          SHA: ${{ github.sha }}
+        run: scripts/ci/ios-nightly.sh --run --cron "$CRON" --sha "$SHA" --summary "$GITHUB_STEP_SUMMARY"' ] \
+    && grep -qE '^  actions: write' $n && ok "ios-nightly.yml 有触发权限，作业部分一字不差" || no "ios-nightly.yml 的权限或作业部分变了（有意改的话，连自检里的原文一起改）"
   # 跳过的那一晚不能出现在红锁看的地方：merge-pr.sh 只查 ios.yml 的运行、只认叫 ios-ci 的检查
   ! grep -q 'ios-nightly' scripts/merge-pr.sh && ! grep -q 'ios-ci' <<<"$(grep -v '^ *#' $n)" && ok "红锁不看 ios-nightly，它也没有叫 ios-ci 的作业" || no "ios-nightly 会混进红锁看的结果"
   rm -rf "$d"
